@@ -1,0 +1,264 @@
+"""FastAPI application for NeuroRoute: Self-Optimizing AI Inference Architecture."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import AsyncGenerator, Dict, List
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+from .benchmark import BENCHMARK_DATASET, run_benchmark_suite
+from .config import settings
+from .executor import executor
+from .groq_client import groq_client
+from .optimizer import self_optimizer
+from .rag_store import rag_store
+from .schemas import (
+    BenchmarkSummary,
+    DocumentCreateRequest,
+    FeedbackRequest,
+    InferenceRequest,
+    InferenceResponse,
+    PolicyState,
+    SettingsUpdateRequest,
+)
+
+app = FastAPI(
+    title="NeuroRoute — Self-Optimizing AI Inference Architecture",
+    version="1.0.0",
+    description=(
+        "Adaptive AI inference engine that dynamically constructs and executes "
+        "per-query computational graphs (DAGs) with confidence checks, live escalation, "
+        "Groq LPU multi-tier routing, hybrid RAG, sandboxed tools, and online self-optimization."
+    ),
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+DEMO_PRESETS: List[Dict] = [
+    {
+        "id": "preset-easy",
+        "title": "Easy Fast-Path",
+        "badge": "~120ms · 8B Instant",
+        "color": "emerald",
+        "query": "What is the capital of Japan?",
+        "expected_behavior": "Routes directly to Llama 3.1 8B Instant with early termination.",
+        "force_escalation_demo": False,
+    },
+    {
+        "id": "preset-rag",
+        "title": "Enterprise RAG",
+        "badge": "~450ms · RAG + 70B",
+        "color": "cyan",
+        "query": "According to our Enterprise Cloud SLA policy, what service credit applies when Tier-1 monthly uptime drops to 98.2% on a $48,000 invoice?",
+        "expected_behavior": "Runs Hybrid Vector RAG + SLA Credit Calculator in parallel, then synthesizes on 70B.",
+        "force_escalation_demo": False,
+    },
+    {
+        "id": "preset-tool",
+        "title": "Math & Finance Tool",
+        "badge": "AST Sandbox + LLM",
+        "color": "violet",
+        "query": "Calculate compound interest on $48,500 at 7.35% compounded monthly for 9 years and compare to simple interest.",
+        "expected_behavior": "Invokes deterministic Python AST financial calculator before LLM formatting.",
+        "force_escalation_demo": False,
+    },
+    {
+        "id": "preset-escalate",
+        "title": "Live Auto-Escalation",
+        "badge": "8B -> Low Conf -> 120B + Verifier",
+        "color": "amber",
+        "query": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?",
+        "expected_behavior": "Starts on 8B Instant, fails confidence check, and dynamically mutates the DAG to 120B + Cross-Verifier!",
+        "force_escalation_demo": True,
+    },
+    {
+        "id": "preset-highrisk",
+        "title": "High-Risk Clinical",
+        "badge": "RAG + 120B + 70B Verifier",
+        "color": "rose",
+        "query": "Evaluate the clinical drug interaction risk between Warfarin and Ibuprofen for a 72-year-old patient with CKD Stage 3 and propose mandatory clinical escalation safeguards.",
+        "expected_behavior": "Detects high clinical risk: runs Clinical Pharmacology RAG + GPT-OSS 120B + independent 70B Verifier.",
+        "force_escalation_demo": False,
+    },
+]
+
+
+@app.get("/api/health")
+async def health() -> Dict:
+    return {
+        "status": "ok",
+        "service": "NeuroRoute Inference Engine",
+        "execution_mode": "live_groq" if settings.is_live else "simulation",
+        "has_groq_key": bool(settings.groq_api_key),
+        "force_simulation": settings.force_simulation,
+        "models": settings.model_registry_summary(),
+        "rag_stats": rag_store.stats(),
+        "policy": self_optimizer.get_policy_state().model_dump(),
+    }
+
+
+@app.get("/api/presets")
+async def get_presets() -> Dict:
+    return {"presets": DEMO_PRESETS}
+
+
+@app.post("/api/settings")
+async def update_settings(payload: SettingsUpdateRequest) -> Dict:
+    settings.set_runtime_key(payload.groq_api_key, payload.force_simulation)
+    live_models = await groq_client.list_live_models() if settings.is_live else []
+    return {
+        "status": "updated",
+        "execution_mode": "live_groq" if settings.is_live else "simulation",
+        "has_groq_key": bool(settings.groq_api_key),
+        "force_simulation": settings.force_simulation,
+        "verified_live_models_count": len(live_models),
+        "verified_live_models": live_models[:20],
+    }
+
+
+@app.post("/api/infer", response_model=InferenceResponse)
+async def infer(request: InferenceRequest) -> InferenceResponse:
+    return await executor.execute(request)
+
+
+@app.post("/api/infer/stream")
+async def infer_stream(request: InferenceRequest) -> StreamingResponse:
+    """Stream real-time DAG node execution and escalation events over SSE."""
+    queue: asyncio.Queue[Dict | None] = asyncio.Queue()
+
+    async def on_event(evt: Dict) -> None:
+        await queue.put(evt)
+
+    async def runner() -> None:
+        try:
+            await executor.execute(request, on_event=on_event)
+        except Exception as exc:
+            await queue.put({"type": "error", "message": str(exc)})
+        finally:
+            await queue.put(None)
+
+    asyncio.create_task(runner())
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield f"data: {json.dumps(item)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/feedback", response_model=PolicyState)
+async def submit_feedback(payload: FeedbackRequest) -> PolicyState:
+    return self_optimizer.record_feedback(payload.run_id, payload.helpful, payload.comment)
+
+
+@app.get("/api/telemetry")
+async def get_telemetry(limit: int = 30) -> Dict:
+    return self_optimizer.get_telemetry_summary(limit=limit)
+
+
+@app.post("/api/policy/optimize", response_model=PolicyState)
+async def optimize_policy() -> PolicyState:
+    return self_optimizer.run_batch_optimization()
+
+
+@app.post("/api/policy/reset", response_model=PolicyState)
+async def reset_policy() -> PolicyState:
+    return self_optimizer.reset_policy()
+
+
+@app.get("/api/rag/documents")
+async def list_rag_documents() -> Dict:
+    return {
+        "stats": rag_store.stats(),
+        "documents": rag_store.list_documents(),
+    }
+
+
+@app.post("/api/rag/documents")
+async def add_rag_document(payload: DocumentCreateRequest) -> Dict:
+    doc = rag_store.add_document(
+        title=payload.title,
+        category=payload.category,
+        content=payload.content,
+    )
+    return {
+        "doc_id": doc.doc_id,
+        "title": doc.title,
+        "chunk_count": len(doc.chunks),
+        "stats": rag_store.stats(),
+    }
+
+
+@app.post("/api/rag/upload")
+async def upload_rag_file(
+    file: UploadFile = File(...),
+    category: str = Form(default="Uploaded"),
+) -> Dict:
+    raw = await file.read()
+    filename = file.filename or "document.txt"
+    try:
+        if filename.lower().endswith(".pdf"):
+            doc = rag_store.add_pdf_bytes(filename, raw, category=category)
+        else:
+            text = raw.decode("utf-8", errors="ignore")
+            if len(text.strip()) < 20:
+                raise ValueError("Uploaded text file must contain at least 20 characters.")
+            doc = rag_store.add_document(title=filename, category=category, content=text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "doc_id": doc.doc_id,
+        "title": doc.title,
+        "chunk_count": len(doc.chunks),
+        "stats": rag_store.stats(),
+    }
+
+
+@app.delete("/api/rag/documents/{doc_id}")
+async def delete_rag_document(doc_id: str) -> Dict:
+    if not rag_store.delete_document(doc_id):
+        raise HTTPException(status_code=404, detail="Document not found")
+    return {"deleted": doc_id, "stats": rag_store.stats()}
+
+
+@app.get("/api/rag/search")
+async def search_rag(q: str, top_k: int = 3) -> Dict:
+    chunks, max_sim, lat_ms = rag_store.search(q, top_k=top_k, min_similarity=0.04)
+    return {
+        "query": q,
+        "top_similarity": max_sim,
+        "latency_ms": lat_ms,
+        "results": [c.model_dump() for c in chunks],
+    }
+
+
+@app.get("/api/benchmark/dataset")
+async def get_benchmark_dataset() -> Dict:
+    return {"count": len(BENCHMARK_DATASET), "cases": BENCHMARK_DATASET}
+
+
+@app.post("/api/benchmark/run", response_model=BenchmarkSummary)
+async def trigger_benchmark(max_cases: int | None = None) -> BenchmarkSummary:
+    return await run_benchmark_suite(max_cases=max_cases)

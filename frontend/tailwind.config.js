@@ -4,19 +4,16 @@ export default {
   theme: {
     extend: {
       fontFamily: {
+        display: ['Archivo', 'Inter', 'system-ui', 'sans-serif'],
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       colors: {
-        obsidian: {
-          950: '#060911',
-          900: '#0b101d',
-          800: '#111829',
-          700: '#1a243d',
-        },
-      },
-      animation: {
-        'pulse-slow': 'pulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+        ink: '#09090B',
+        surface: '#111116',
+        paper: '#F4F4F0',
+        cobalt: '#3875F6',
+        signal: '#FF5436',
       },
     },
   },

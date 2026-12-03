@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Check, Copy, Loader2, PlayCircle, TrendingDown, Trophy } from 'lucide-react';
+import { Check, Copy, Loader2, PlayCircle, TrendingDown } from 'lucide-react';
 import { api } from '../api';
 import type { BenchmarkSummary } from '../types';
 
@@ -50,17 +50,17 @@ export const BenchmarkArena: React.FC = () => {
   const latencyChartData = summary
     ? [
         {
-          pipeline: 'Fixed Small (8B)',
+          pipeline: 'FIXED 8B',
           'Avg Latency (ms)': summary.fixed_small_avg_latency_ms,
           'Accuracy (%)': summary.fixed_small_accuracy_pct,
         },
         {
-          pipeline: 'NeuroRoute Adaptive',
+          pipeline: 'NEUROROUTE',
           'Avg Latency (ms)': summary.adaptive_avg_latency_ms,
           'Accuracy (%)': summary.adaptive_accuracy_pct,
         },
         {
-          pipeline: 'Fixed Large (120B+RAG+Ver)',
+          pipeline: 'FIXED 120B',
           'Avg Latency (ms)': summary.fixed_large_avg_latency_ms,
           'Accuracy (%)': summary.fixed_large_accuracy_pct,
         },
@@ -69,244 +69,274 @@ export const BenchmarkArena: React.FC = () => {
 
   const tokenChartData = summary
     ? [
-        { pipeline: 'Fixed Small', Tokens: summary.fixed_small_total_tokens },
-        { pipeline: 'NeuroRoute', Tokens: summary.adaptive_total_tokens },
-        { pipeline: 'Fixed Large', Tokens: summary.fixed_large_total_tokens },
+        { pipeline: 'FIXED 8B', Tokens: summary.fixed_small_total_tokens },
+        { pipeline: 'NEUROROUTE', Tokens: summary.adaptive_total_tokens },
+        { pipeline: 'FIXED 120B', Tokens: summary.fixed_large_total_tokens },
       ]
     : [];
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-[#0b101d] p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-semibold text-slate-100">
-            <Trophy className="h-5 w-5 text-amber-400" />
-            Adaptive vs. Fixed Pipeline Benchmark Arena
-          </h2>
-          <p className="mt-1 text-xs text-slate-400">
-            Evaluates 12 curated multi-category queries (Easy QA, Enterprise RAG, Quantitative
-            Tools, Cognitive Escalation Traps, and High-Risk Clinical Verification) across all 3
-            architectures side-by-side.
-          </p>
+    <div className="space-y-7">
+      {/* SECTION 01: BENCHMARK LAUNCHER */}
+      <div className="brutal-card flex overflow-hidden">
+        <div className="hidden sm:flex w-16 shrink-0 flex-col items-center bg-[#F4F4F0] pt-6 font-display text-2xl font-black text-[#09090B]">
+          01
         </div>
-        <div className="flex items-center gap-2.5">
-          {summary && (
-            <button
-              type="button"
-              onClick={copyChecklistMetrics}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50"
-            >
-              {copied ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="h-3.5 w-3.5 text-cyan-400" />
+        <div className="flex-1 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-xl font-black uppercase tracking-tight text-[#F4F4F0]">
+                12-CASE MULTI-PIPELINE BENCHMARK
+              </h2>
+              <p className="mt-1 max-w-xl text-xs text-[#A1A1AA]">
+                Executes Easy QA, Enterprise RAG, Deterministic Tools, Cognitive Escalation Traps,
+                and High-Risk Clinical queries across all 3 pipelines side-by-side.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {summary && (
+                <button
+                  type="button"
+                  onClick={copyChecklistMetrics}
+                  className="brutal-btn-white flex items-center gap-1.5 px-3.5 py-2 font-mono text-[11px] font-bold uppercase text-[#F4F4F0]"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-[#3875F6]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 text-[#3875F6]" />
+                  )}
+                  {copied ? 'COPIED FOR PPT' : "COPY SNH'26 STATS"}
+                </button>
               )}
-              {copied ? 'Copied for PPT!' : "Copy SNH'26 Checklist Stats"}
-            </button>
+              <button
+                type="button"
+                disabled={running}
+                onClick={handleRun}
+                className="brutal-btn-blue flex items-center gap-2 bg-[#3875F6] px-4 py-2 font-mono text-xs font-bold uppercase tracking-wider text-white disabled:opacity-50"
+              >
+                {running ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <PlayCircle className="h-4 w-4" />
+                )}
+                {running ? 'RUNNING 36 EVALUATIONS...' : 'RUN BENCHMARK SUITE'}
+              </button>
+            </div>
+          </div>
+
+          {error && (
+            <div className="mt-4 brutal-card-orange px-4 py-2.5 font-mono text-xs text-[#FF5436]">
+              ERROR // {error}
+            </div>
           )}
-          <button
-            type="button"
-            disabled={running}
-            onClick={handleRun}
-            className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 disabled:opacity-50"
-          >
-            {running ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <PlayCircle className="h-4 w-4" />
-            )}
-            {running ? 'Running 36 Evaluations...' : 'Run Full 12-Case Benchmark'}
-          </button>
+
+          {!summary && !running && (
+            <div className="mt-5 rounded-[5px] border-[1.5px] border-dashed border-[#F4F4F0]/35 bg-[#09090B] p-10 text-center">
+              <TrendingDown className="mx-auto h-8 w-8 text-[#3875F6]" />
+              <div className="mt-3 font-display text-base font-black uppercase text-[#F4F4F0]">
+                READY TO PROVE MEASURABLE IMPROVEMENT
+              </div>
+              <p className="mt-1 font-mono text-[11px] text-[#8E8E9B]">
+                Run the suite to measure latency savings, USD cost reduction, token savings, and
+                accuracy delta vs. fixed baselines.
+              </p>
+            </div>
+          )}
+
+          {summary && (
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="brutal-card-blue p-4">
+                <span className="inline-block rounded-[3px] bg-[#3875F6] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-white">
+                  LATENCY SAVED
+                </span>
+                <div className="mt-2 font-display text-3xl font-black text-[#F4F4F0]">
+                  -{summary.latency_reduction_vs_large_pct}%
+                </div>
+                <div className="mt-1 font-mono text-[10.5px] text-[#A1A1AA]">
+                  {summary.adaptive_avg_latency_ms}ms vs {summary.fixed_large_avg_latency_ms}ms
+                </div>
+              </div>
+
+              <div className="brutal-card-sm p-4">
+                <span className="inline-block rounded-[3px] bg-[#F4F4F0] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[#09090B]">
+                  COST REDUCED
+                </span>
+                <div className="mt-2 font-display text-3xl font-black text-[#F4F4F0]">
+                  -{summary.cost_reduction_vs_large_pct}%
+                </div>
+                <div className="mt-1 font-mono text-[10.5px] text-[#A1A1AA]">
+                  ${summary.adaptive_total_cost_usd.toFixed(5)} vs $
+                  {summary.fixed_large_total_cost_usd.toFixed(5)}
+                </div>
+              </div>
+
+              <div className="brutal-card-sm p-4">
+                <span className="inline-block rounded-[3px] border border-[#F4F4F0] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[#F4F4F0]">
+                  TOKENS SAVED
+                </span>
+                <div className="mt-2 font-display text-3xl font-black text-[#F4F4F0]">
+                  -{summary.token_reduction_vs_large_pct}%
+                </div>
+                <div className="mt-1 font-mono text-[10.5px] text-[#A1A1AA]">
+                  {summary.adaptive_total_tokens.toLocaleString()} vs{' '}
+                  {summary.fixed_large_total_tokens.toLocaleString()} TOK
+                </div>
+              </div>
+
+              <div className="brutal-card-orange p-4">
+                <span className="inline-block rounded-[3px] bg-[#FF5436] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-white">
+                  ACCURACY GAIN
+                </span>
+                <div className="mt-2 font-display text-3xl font-black text-[#F4F4F0]">
+                  {summary.adaptive_accuracy_pct}%
+                </div>
+                <div className="mt-1 font-mono text-[10.5px] text-[#A1A1AA]">
+                  +{summary.accuracy_gain_vs_small_pct} PTS VS FIXED 8B (
+                  {summary.fixed_small_accuracy_pct}%)
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-xs text-rose-200">
-          {error}
-        </div>
-      )}
-
-      {!summary && !running && (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-[#080d18] p-12 text-center">
-          <TrendingDown className="mx-auto h-9 w-9 text-cyan-400/70" />
-          <p className="mt-3 text-sm font-medium text-slate-200">
-            Click &ldquo;Run Full 12-Case Benchmark&rdquo; to prove measurable improvement over
-            fixed pipelines
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Measures latency reduction, USD cost savings, token reduction, accuracy gain, and
-            automatic escalation effectiveness.
-          </p>
-        </div>
-      )}
-
       {summary && (
         <>
-          {/* Hero Savings Cards */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-4">
-              <div className="font-mono text-[11px] uppercase text-emerald-300">
-                Latency Saved vs Fixed Large
-              </div>
-              <div className="mt-1 font-mono text-3xl font-bold text-emerald-300">
-                -{summary.latency_reduction_vs_large_pct}%
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                {summary.adaptive_avg_latency_ms}ms avg vs {summary.fixed_large_avg_latency_ms}ms
-              </div>
+          {/* SECTION 02: CHARTS */}
+          <div className="brutal-card flex overflow-hidden">
+            <div className="hidden sm:flex w-16 shrink-0 flex-col items-center bg-[#F4F4F0] pt-6 font-display text-2xl font-black text-[#09090B]">
+              02
             </div>
+            <div className="flex-1 p-5 sm:p-6">
+              <h2 className="mb-4 font-display text-xl font-black uppercase tracking-tight text-[#F4F4F0]">
+                COMPARATIVE TELEMETRY CHARTS
+              </h2>
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                <div className="rounded-[5px] border-[1.5px] border-[#3875F6] bg-[#09090B] p-4 shadow-[4px_4px_0px_#3875F6]">
+                  <div className="mb-3 font-mono text-[11px] font-bold uppercase text-[#F4F4F0]">
+                    AVERAGE LATENCY (MS) VS ACCURACY (%)
+                  </div>
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={latencyChartData}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#23232C" />
+                        <XAxis dataKey="pipeline" stroke="#A1A1AA" fontSize={11} />
+                        <YAxis yAxisId="left" stroke="#3875F6" fontSize={11} />
+                        <YAxis
+                          yAxisId="right"
+                          orientation="right"
+                          domain={[0, 100]}
+                          stroke="#F4F4F0"
+                          fontSize={11}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#111116',
+                            border: '1.5px solid #F4F4F0',
+                            fontSize: 12,
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar yAxisId="left" dataKey="Avg Latency (ms)" fill="#3875F6" />
+                        <Bar yAxisId="right" dataKey="Accuracy (%)" fill="#F4F4F0" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
 
-            <div className="rounded-2xl border border-cyan-500/30 bg-cyan-950/20 p-4">
-              <div className="font-mono text-[11px] uppercase text-cyan-300">
-                Cost Saved vs Fixed Large
-              </div>
-              <div className="mt-1 font-mono text-3xl font-bold text-cyan-300">
-                -{summary.cost_reduction_vs_large_pct}%
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                ${summary.adaptive_total_cost_usd.toFixed(5)} vs $
-                {summary.fixed_large_total_cost_usd.toFixed(5)}
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-violet-500/30 bg-violet-950/20 p-4">
-              <div className="font-mono text-[11px] uppercase text-violet-300">
-                Tokens Saved vs Fixed Large
-              </div>
-              <div className="mt-1 font-mono text-3xl font-bold text-violet-300">
-                -{summary.token_reduction_vs_large_pct}%
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                {summary.adaptive_total_tokens.toLocaleString()} vs{' '}
-                {summary.fixed_large_total_tokens.toLocaleString()} tok
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-amber-500/30 bg-amber-950/20 p-4">
-              <div className="font-mono text-[11px] uppercase text-amber-300">
-                Accuracy vs Fixed Small
-              </div>
-              <div className="mt-1 font-mono text-3xl font-bold text-amber-300">
-                {summary.adaptive_accuracy_pct}%
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                +{summary.accuracy_gain_vs_small_pct} pts over Fixed Small (
-                {summary.fixed_small_accuracy_pct}%)
+                <div className="rounded-[5px] border-[1.5px] border-[#FF5436] bg-[#09090B] p-4 shadow-[4px_4px_0px_#FF5436]">
+                  <div className="mb-3 font-mono text-[11px] font-bold uppercase text-[#F4F4F0]">
+                    TOTAL COMPUTE FOOTPRINT (TOKENS / 12 QUERIES)
+                  </div>
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={tokenChartData}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#23232C" />
+                        <XAxis dataKey="pipeline" stroke="#A1A1AA" fontSize={11} />
+                        <YAxis stroke="#FF5436" fontSize={11} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#111116',
+                            border: '1.5px solid #FF5436',
+                            fontSize: 12,
+                          }}
+                        />
+                        <Bar dataKey="Tokens" fill="#FF5436" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Charts */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <div className="rounded-2xl border border-slate-800 bg-[#0b101d] p-4">
-              <h3 className="mb-3 font-mono text-xs font-semibold uppercase text-slate-300">
-                Average Latency (ms) vs Accuracy (%)
-              </h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={latencyChartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="pipeline" stroke="#94a3b8" fontSize={11} />
-                    <YAxis yAxisId="left" stroke="#38bdf8" fontSize={11} />
-                    <YAxis yAxisId="right" orientation="right" domain={[0, 100]} stroke="#34d399" fontSize={11} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#0b101d',
-                        borderColor: '#334155',
-                        fontSize: 12,
-                      }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Bar yAxisId="left" dataKey="Avg Latency (ms)" fill="#38bdf8" radius={[6, 6, 0, 0]} />
-                    <Bar yAxisId="right" dataKey="Accuracy (%)" fill="#34d399" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+          {/* SECTION 03: PER-CASE BREAKDOWN TABLE */}
+          <div className="brutal-card flex overflow-hidden">
+            <div className="hidden sm:flex w-16 shrink-0 flex-col items-center bg-[#F4F4F0] pt-6 font-display text-2xl font-black text-[#09090B]">
+              03
             </div>
-
-            <div className="rounded-2xl border border-slate-800 bg-[#0b101d] p-4">
-              <h3 className="mb-3 font-mono text-xs font-semibold uppercase text-slate-300">
-                Total Compute Consumption (Tokens across 12 Queries)
-              </h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={tokenChartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                    <XAxis dataKey="pipeline" stroke="#94a3b8" fontSize={11} />
-                    <YAxis stroke="#a78bfa" fontSize={11} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#0b101d',
-                        borderColor: '#334155',
-                        fontSize: 12,
-                      }}
-                    />
-                    <Bar dataKey="Tokens" fill="#8b5cf6" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-
-          {/* Per-Query Table */}
-          <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0b101d]">
-            <div className="border-b border-slate-800 px-4 py-3 font-mono text-xs font-semibold uppercase text-slate-300">
-              Per-Query Dynamic Routing Breakdown
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#070b15] font-mono text-[10px] uppercase text-slate-400">
-                  <tr>
-                    <th className="px-4 py-2.5">Case</th>
-                    <th className="px-4 py-2.5">Category</th>
-                    <th className="px-4 py-2.5">NeuroRoute Dynamic Path</th>
-                    <th className="px-4 py-2.5">Adaptive ms / Acc</th>
-                    <th className="px-4 py-2.5">Small ms / Acc</th>
-                    <th className="px-4 py-2.5">Large ms / Acc</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {summary.cases.map((c) => (
-                    <tr key={c.case_id} className="hover:bg-slate-900/50">
-                      <td className="px-4 py-2.5 font-mono text-cyan-300">{c.case_id}</td>
-                      <td className="px-4 py-2.5">
-                        <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-                          {c.category}
-                        </span>
-                      </td>
-                      <td className="max-w-xs px-4 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          {c.adaptive_path.map((step, i) => (
-                            <span
-                              key={i}
-                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                step.startsWith('Escalated')
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-slate-800/90 text-slate-300'
-                              }`}
-                            >
-                              {step}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono">
-                        <span className="text-cyan-300">{c.adaptive_latency_ms.toFixed(0)}ms</span> ·{' '}
-                        <span className="text-emerald-300">{(c.adaptive_score * 100).toFixed(0)}%</span>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-400">
-                        {c.fixed_small_latency_ms.toFixed(0)}ms ·{' '}
-                        <span className={c.fixed_small_score < 0.7 ? 'text-rose-400' : 'text-slate-300'}>
-                          {(c.fixed_small_score * 100).toFixed(0)}%
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-400">
-                        {c.fixed_large_latency_ms.toFixed(0)}ms · {(c.fixed_large_score * 100).toFixed(0)}%
-                      </td>
+            <div className="min-w-0 flex-1 p-5 sm:p-6">
+              <h2 className="mb-4 font-display text-xl font-black uppercase tracking-tight text-[#F4F4F0]">
+                PER-QUERY DYNAMIC ROUTING BREAKDOWN
+              </h2>
+              <div className="overflow-x-auto rounded-[5px] border-[1.5px] border-[#F4F4F0]/40 bg-[#09090B]">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b-[1.5px] border-[#F4F4F0]/30 bg-[#111116] font-mono text-[10px] uppercase text-[#A1A1AA]">
+                    <tr>
+                      <th className="px-4 py-2.5">CASE</th>
+                      <th className="px-4 py-2.5">CATEGORY</th>
+                      <th className="px-4 py-2.5">NEUROROUTE DAG PATH</th>
+                      <th className="px-4 py-2.5">ADAPTIVE</th>
+                      <th className="px-4 py-2.5">FIXED 8B</th>
+                      <th className="px-4 py-2.5">FIXED 120B</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#F4F4F0]/15">
+                    {summary.cases.map((c) => (
+                      <tr key={c.case_id} className="hover:bg-[#15151C]">
+                        <td className="px-4 py-2.5 font-mono font-bold text-[#3875F6]">
+                          {c.case_id}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="rounded-[3px] border border-[#F4F4F0]/40 px-2 py-0.5 font-mono text-[10px] uppercase text-[#F4F4F0]">
+                            {c.category}
+                          </span>
+                        </td>
+                        <td className="max-w-xs px-4 py-2.5">
+                          <div className="flex flex-wrap gap-1">
+                            {c.adaptive_path.map((step, i) => (
+                              <span
+                                key={i}
+                                className={`rounded-[3px] px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  step.startsWith('Escalated')
+                                    ? 'bg-[#FF5436] text-white'
+                                    : 'border border-[#F4F4F0]/25 bg-[#111116] text-[#D4D4D8]'
+                                }`}
+                              >
+                                {step}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono font-semibold">
+                          <span className="text-[#3875F6]">{c.adaptive_latency_ms.toFixed(0)}ms</span>{' '}
+                          · <span className="text-[#F4F4F0]">{(c.adaptive_score * 100).toFixed(0)}%</span>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-[#A1A1AA]">
+                          {c.fixed_small_latency_ms.toFixed(0)}ms ·{' '}
+                          <span className={c.fixed_small_score < 0.7 ? 'text-[#FF5436] font-bold' : ''}>
+                            {(c.fixed_small_score * 100).toFixed(0)}%
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-[#A1A1AA]">
+                          {c.fixed_large_latency_ms.toFixed(0)}ms ·{' '}
+                          {(c.fixed_large_score * 100).toFixed(0)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </>

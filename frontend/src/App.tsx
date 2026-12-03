@@ -1,12 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Activity,
-  BarChart3,
-  Cpu,
-  Database,
-  GitBranch,
-  Settings,
-} from 'lucide-react';
+import { Settings } from 'lucide-react';
 import { api } from './api';
 import { BenchmarkArena } from './components/BenchmarkArena';
 import { InferenceStudio } from './components/InferenceStudio';
@@ -16,6 +9,40 @@ import { TelemetryOptimizer } from './components/TelemetryOptimizer';
 import type { HealthResponse, PolicyState, PresetItem } from './types';
 
 type Tab = 'studio' | 'benchmark' | 'rag' | 'telemetry';
+
+const TAB_META: Record<
+  Tab,
+  { code: string; label: string; title: string; subtitle: string }
+> = {
+  studio: {
+    code: '01',
+    label: '01 INFERENCE STUDIO',
+    title: 'NEUROROUTE ENGINE',
+    subtitle:
+      'Dynamically constructs, executes, verifies, and auto-escalates per-query computational graphs across Groq LPU tiers, Hybrid RAG, and AST tools.',
+  },
+  benchmark: {
+    code: '02',
+    label: '02 BENCHMARK ARENA',
+    title: 'BENCHMARK ARENA',
+    subtitle:
+      'Head-to-head evaluation comparing NeuroRoute Adaptive DAGs against Fixed Small (8B) and Fixed Large (120B + RAG + Verifier) baselines.',
+  },
+  rag: {
+    code: '03',
+    label: '03 KNOWLEDGE BASE',
+    title: 'HYBRID VECTOR RAG',
+    subtitle:
+      'Local sub-3ms word + subword TF-IDF cosine retrieval store. Probe semantic thresholds live or ingest new TXT/MD/PDF documents.',
+  },
+  telemetry: {
+    code: '04',
+    label: '04 SELF-OPTIMIZER',
+    title: 'POLICY OPTIMIZER',
+    subtitle:
+      'Online bandit & threshold self-optimization loop backed by SQLite telemetry. Learns optimal routing cutoffs from escalations and human feedback.',
+  },
+};
 
 export function App() {
   const [activeTab, setActiveTab] = useState<Tab>('studio');
@@ -43,79 +70,94 @@ export function App() {
     setTelemetryRefresh((n) => n + 1);
   };
 
-  const navItems: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
-    { id: 'studio', label: 'Inference Studio', icon: <GitBranch className="h-4 w-4" /> },
-    { id: 'benchmark', label: 'Benchmark Arena', icon: <BarChart3 className="h-4 w-4" /> },
-    { id: 'rag', label: 'Knowledge Base (RAG)', icon: <Database className="h-4 w-4" /> },
-    { id: 'telemetry', label: 'Self-Optimizer & Logs', icon: <Activity className="h-4 w-4" /> },
-  ];
-
   const isLive = health?.execution_mode === 'live_groq';
+  const currentMeta = TAB_META[activeTab];
 
   return (
-    <div className="min-h-screen bg-[#060911] text-slate-100">
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#060911]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-blue-600 shadow-lg shadow-cyan-500/20">
-              <Cpu className="h-5 w-5 text-slate-950" />
+    <div className="min-h-screen brutal-dot-bg text-[#F4F4F0]">
+      {/* Stark SNH'26 Top Header with 2px solid white divider */}
+      <header className="sticky top-0 z-30 border-b-2 border-[#F4F4F0] bg-[#09090B]/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-3.5">
+          <div className="leading-none">
+            <div className="font-display text-2xl font-black tracking-tight text-[#F4F4F0]">
+              NEUROROUTE
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-bold tracking-tight text-white">NeuroRoute</h1>
-                <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
-                  SNH&apos;26 AI TRACK
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Self-Optimizing AI Inference Architecture · Groq LPU Multi-Tier DAG Engine
-              </p>
+            <div className="mt-1 font-mono text-[10px] tracking-[0.28em] text-[#9A9AA6] uppercase">
+              SNH&apos;26 · AI TRACK
             </div>
           </div>
 
-          {/* Center Tabs */}
-          <nav className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#0b101d] p-1">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  activeTab === item.id
-                    ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/30'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {item.icon}
-                <span className="hidden md:inline">{item.label}</span>
-              </button>
-            ))}
-          </nav>
+          <div className="hidden md:block font-mono text-[11px] tracking-[0.22em] text-[#A8A8B3] uppercase">
+            SELF-OPTIMIZING INFERENCE ARCHITECTURE
+          </div>
 
-          {/* Engine Mode Pill & Settings */}
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-[11px] transition ${
+            className={`flex items-center gap-2 px-3.5 py-1.5 font-mono text-[11px] font-semibold tracking-wider uppercase ${
               isLive
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-                : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                ? 'brutal-btn-blue text-[#F4F4F0]'
+                : 'brutal-btn-orange text-[#F4F4F0]'
             }`}
           >
             <span
-              className={`h-2 w-2 rounded-full ${
-                isLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+              className={`h-2 w-2 rounded-none ${
+                isLive ? 'bg-[#3875F6]' : 'bg-[#FF5436]'
               }`}
             />
-            <span>{isLive ? 'LIVE GROQ LPU' : 'SIMULATION MODE'}</span>
-            <Settings className="h-3.5 w-3.5 opacity-80" />
+            <span>{isLive ? 'LIVE GROQ LPU' : 'SIMULATION'}</span>
+            <Settings className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>
 
-      {/* Main Content Container */}
-      <main className="mx-auto max-w-7xl px-4 py-6">
+      {/* Main Content Wrapper */}
+      <main className="mx-auto max-w-6xl px-5 py-8">
+        {/* SNH'26 Hero Title & Section Jump Pills */}
+        <section className="mb-8">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="font-mono text-[11px] tracking-[0.24em] text-[#8E8E9B] uppercase">
+              SNH — BUILD. BREAK. INNOVATE.
+            </div>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="brutal-btn-blue px-3.5 py-1.5 font-mono text-[11px] font-semibold tracking-[0.16em] text-[#F4F4F0] uppercase"
+            >
+              GROQ FLEET &amp; API KEY →
+            </button>
+          </div>
+
+          <h1 className="font-display text-4xl font-black tracking-tight text-[#F4F4F0] sm:text-5xl uppercase">
+            {currentMeta.title}
+          </h1>
+          <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#A1A1AA]">
+            {currentMeta.subtitle}
+          </p>
+
+          {/* Signature SNH'26 Bordered Section Pills */}
+          <nav className="mt-5 flex flex-wrap items-center gap-2.5">
+            {(Object.keys(TAB_META) as Tab[]).map((tabId) => {
+              const active = activeTab === tabId;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  onClick={() => setActiveTab(tabId)}
+                  className={`rounded-[4px] border-[1.5px] px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] uppercase transition ${
+                    active
+                      ? 'border-[#3875F6] bg-[#3875F6] text-white shadow-[3px_3px_0px_#F4F4F0]'
+                      : 'border-[#F4F4F0]/80 bg-[#111116] text-[#F4F4F0] hover:border-[#3875F6] hover:text-[#3875F6]'
+                  }`}
+                >
+                  {TAB_META[tabId].label}
+                </button>
+              );
+            })}
+          </nav>
+        </section>
+
+        {/* Active View */}
         {activeTab === 'studio' && (
           <InferenceStudio
             presets={presets}

@@ -4,7 +4,7 @@ import {
   AudioLines,
   Brain,
   Calculator,
-  CheckCircle2,
+  Check,
   Cpu,
   Database,
   Eye,
@@ -23,96 +23,36 @@ interface Props {
   isStreaming: boolean;
 }
 
-const NODE_WIDTH = 204;
-const NODE_HEIGHT = 86;
-const STAGE_GAP_X = 258;
-const LANE_GAP_Y = 114;
+const NODE_WIDTH = 212;
+const NODE_HEIGHT = 90;
+const STAGE_GAP_X = 266;
+const LANE_GAP_Y = 120;
 const PAD_X = 36;
-const PAD_Y = 44;
+const PAD_Y = 42;
 
-function getNodePalette(node: DAGNode) {
-  if (node.is_escalation) {
+function getBrutalNodeStyle(node: DAGNode) {
+  if (node.is_escalation || node.status === 'escalated' || node.node_type === 'verifier') {
     return {
-      border: 'border-amber-400/80',
-      bg: 'bg-amber-950/35',
-      badge: 'text-amber-300 bg-amber-500/15 border-amber-400/30',
-      icon: 'text-amber-300',
+      border: '#FF5436',
+      shadow: '#FF5436',
+      tagBg: 'bg-[#FF5436] text-white',
+      accentText: 'text-[#FF5436]',
     };
   }
-  switch (node.node_type) {
-    case 'estimator':
-      return {
-        border: 'border-cyan-400/50',
-        bg: 'bg-cyan-950/25',
-        badge: 'text-cyan-300 bg-cyan-500/15 border-cyan-400/30',
-        icon: 'text-cyan-300',
-      };
-    case 'rag':
-      return {
-        border: 'border-teal-400/50',
-        bg: 'bg-teal-950/25',
-        badge: 'text-teal-300 bg-teal-500/15 border-teal-400/30',
-        icon: 'text-teal-300',
-      };
-    case 'tool':
-      return {
-        border: 'border-indigo-400/50',
-        bg: 'bg-indigo-950/30',
-        badge: 'text-indigo-300 bg-indigo-500/15 border-indigo-400/30',
-        icon: 'text-indigo-300',
-      };
-    case 'vision':
-      return {
-        border: 'border-fuchsia-400/50',
-        bg: 'bg-fuchsia-950/25',
-        badge: 'text-fuchsia-300 bg-fuchsia-500/15 border-fuchsia-400/30',
-        icon: 'text-fuchsia-300',
-      };
-    case 'audio':
-      return {
-        border: 'border-sky-400/50',
-        bg: 'bg-sky-950/25',
-        badge: 'text-sky-300 bg-sky-500/15 border-sky-400/30',
-        icon: 'text-sky-300',
-      };
-    case 'verifier':
-      return {
-        border: 'border-rose-400/50',
-        bg: 'bg-rose-950/25',
-        badge: 'text-rose-300 bg-rose-500/15 border-rose-400/30',
-        icon: 'text-rose-300',
-      };
-    case 'confidence':
-      return {
-        border: 'border-emerald-400/50',
-        bg: 'bg-emerald-950/25',
-        badge: 'text-emerald-300 bg-emerald-500/15 border-emerald-400/30',
-        icon: 'text-emerald-300',
-      };
-    default:
-      if (node.tier === 'small') {
-        return {
-          border: 'border-emerald-400/60',
-          bg: 'bg-emerald-950/30',
-          badge: 'text-emerald-300 bg-emerald-500/15 border-emerald-400/30',
-          icon: 'text-emerald-300',
-        };
-      }
-      if (node.tier === 'large') {
-        return {
-          border: 'border-violet-400/60',
-          bg: 'bg-violet-950/30',
-          badge: 'text-violet-300 bg-violet-500/15 border-violet-400/30',
-          icon: 'text-violet-300',
-        };
-      }
-      return {
-        border: 'border-blue-400/60',
-        bg: 'bg-blue-950/30',
-        badge: 'text-blue-300 bg-blue-500/15 border-blue-400/30',
-        icon: 'text-blue-300',
-      };
+  if (node.node_type === 'llm' || node.node_type === 'vision' || node.node_type === 'audio') {
+    return {
+      border: '#3875F6',
+      shadow: '#3875F6',
+      tagBg: 'bg-[#3875F6] text-white',
+      accentText: 'text-[#3875F6]',
+    };
   }
+  return {
+    border: '#F4F4F0',
+    shadow: '#F4F4F0',
+    tagBg: 'bg-[#F4F4F0] text-[#09090B]',
+    accentText: 'text-[#F4F4F0]',
+  };
 }
 
 function NodeIcon({ type, className }: { type: string; className?: string }) {
@@ -155,7 +95,7 @@ export const DAGVisualizer: React.FC<Props> = ({
       maxLanes = Math.max(maxLanes, count);
     }
 
-    const totalHeight = Math.max(250, maxLanes * LANE_GAP_Y + PAD_Y * 2);
+    const totalHeight = Math.max(254, maxLanes * LANE_GAP_Y + PAD_Y * 2);
     const totalWidth = Math.max(760, (maxStage + 1) * STAGE_GAP_X + PAD_X * 2);
 
     const positions = new Map<string, { x: number; y: number }>();
@@ -178,45 +118,45 @@ export const DAGVisualizer: React.FC<Props> = ({
 
   if (!nodes.length) {
     return (
-      <div className="dag-grid-bg relative flex h-[280px] flex-col items-center justify-center rounded-2xl border border-slate-800/80 bg-[#080d18] p-6 text-center">
-        <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
-          <Cpu className="h-6 w-6" />
+      <div className="dag-grid-bg flex h-[250px] flex-col items-center justify-center rounded-[5px] border-[1.5px] border-dashed border-[#F4F4F0]/35 p-6 text-center">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-[4px] border-[1.5px] border-[#3875F6] bg-[#111116] text-[#3875F6] shadow-[3px_3px_0px_#3875F6]">
+          <Cpu className="h-5 w-5" />
         </div>
-        <h3 className="text-sm font-semibold text-slate-200">
-          Dynamic Computational Graph Ready
-        </h3>
-        <p className="mt-1 max-w-md text-xs text-slate-400">
-          Submit a prompt or select a demo scenario above. NeuroRoute will synthesize a bespoke
-          multi-model/tool execution DAG and animate confidence checks &amp; live escalations in real time.
+        <div className="font-display text-sm font-black tracking-wide text-[#F4F4F0] uppercase">
+          COMPUTATIONAL GRAPH STANDBY
+        </div>
+        <p className="mt-1 max-w-md font-mono text-[11px] text-[#9A9AA6]">
+          Select a scenario or execute a prompt to synthesize a live multi-model / tool DAG with
+          confidence checks and real-time escalation.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="dag-grid-bg relative overflow-x-auto rounded-2xl border border-slate-800/90 bg-[#070b15]">
-      <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#0a101e]/90 px-4 py-2.5">
-        <div className="flex items-center gap-2">
+    <div className="dag-grid-bg overflow-x-auto rounded-[5px] border-[1.5px] border-[#F4F4F0]/40">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F4F4F0]/25 bg-[#0C0C10] px-4 py-2">
+        <div className="flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-wider">
           <span
-            className={`h-2 w-2 rounded-full ${
-              isStreaming ? 'animate-ping bg-cyan-400' : 'bg-emerald-400'
+            className={`h-2.5 w-2.5 ${
+              isStreaming ? 'animate-pulse bg-[#3875F6]' : 'bg-[#F4F4F0]'
             }`}
           />
-          <span className="font-mono text-xs font-medium tracking-wide text-slate-200">
-            LIVE COMPUTATIONAL GRAPH (DAG)
-          </span>
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-            {nodes.length} nodes · {edges.length} edges
+          <span className="font-bold text-[#F4F4F0]">LIVE EXECUTION GRAPH</span>
+          <span className="rounded-[3px] border border-[#F4F4F0]/40 px-1.5 py-0.5 text-[10px] text-[#A1A1AA]">
+            {nodes.length} NODES · {edges.length} EDGES
           </span>
         </div>
-        <div className="flex items-center gap-3 text-[11px] text-slate-400">
+        <div className="flex items-center gap-4 font-mono text-[10px] tracking-wider text-[#A1A1AA] uppercase">
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-cyan-400" /> Planned Path
+            <span className="h-2 w-2 bg-[#3875F6]" /> AI / MODEL
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-amber-400" /> Auto-Escalation
+            <span className="h-2 w-2 bg-[#F4F4F0]" /> RAG / TOOL
           </span>
-          <span className="hidden sm:inline text-slate-500">Click any node to inspect</span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2 w-2 bg-[#FF5436]" /> ESCALATION / VERIFIER
+          </span>
         </div>
       </div>
 
@@ -232,24 +172,24 @@ export const DAGVisualizer: React.FC<Props> = ({
         >
           <defs>
             <marker
-              id="arrow-normal"
+              id="arrow-brutal-normal"
               markerWidth="8"
               markerHeight="8"
               refX="7"
               refY="3.5"
               orient="auto"
             >
-              <polygon points="0 0, 8 3.5, 0 7" fill="#38bdf8" opacity="0.75" />
+              <polygon points="0 0, 8 3.5, 0 7" fill="#F4F4F0" />
             </marker>
             <marker
-              id="arrow-esc"
+              id="arrow-brutal-esc"
               markerWidth="8"
               markerHeight="8"
               refX="7"
               refY="3.5"
               orient="auto"
             >
-              <polygon points="0 0, 8 3.5, 0 7" fill="#fbbf24" />
+              <polygon points="0 0, 8 3.5, 0 7" fill="#FF5436" />
             </marker>
           </defs>
 
@@ -257,23 +197,23 @@ export const DAGVisualizer: React.FC<Props> = ({
             const src = layout.positions.get(edge.source);
             const dst = layout.positions.get(edge.target);
             if (!src || !dst) return null;
-            const x1 = src.x + NODE_WIDTH;
+            const x1 = src.x + NODE_WIDTH + 3;
             const y1 = src.y + NODE_HEIGHT / 2;
-            const x2 = dst.x;
+            const x2 = dst.x - 2;
             const y2 = dst.y + NODE_HEIGHT / 2;
             const midX = (x1 + x2) / 2;
             const d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
             const labelX = midX;
-            const labelY = (y1 + y2) / 2 - 8;
+            const labelY = (y1 + y2) / 2 - 9;
 
             return (
               <g key={edge.id}>
                 <path
                   d={d}
                   fill="none"
-                  stroke={edge.is_escalation ? '#f59e0b' : '#38bdf8'}
-                  strokeWidth={edge.is_escalation ? 2.4 : 1.8}
-                  strokeOpacity={edge.is_escalation ? 0.95 : 0.55}
+                  stroke={edge.is_escalation ? '#FF5436' : '#F4F4F0'}
+                  strokeWidth={edge.is_escalation ? 2.5 : 1.8}
+                  strokeOpacity={edge.is_escalation ? 1 : 0.72}
                   className={
                     edge.is_escalation
                       ? 'edge-escalation'
@@ -281,15 +221,17 @@ export const DAGVisualizer: React.FC<Props> = ({
                       ? 'edge-flow'
                       : ''
                   }
-                  markerEnd={edge.is_escalation ? 'url(#arrow-esc)' : 'url(#arrow-normal)'}
+                  markerEnd={
+                    edge.is_escalation ? 'url(#arrow-brutal-esc)' : 'url(#arrow-brutal-normal)'
+                  }
                 />
                 {edge.label && (
                   <text
                     x={labelX}
                     y={labelY}
                     textAnchor="middle"
-                    className="font-mono text-[9.5px]"
-                    fill={edge.is_escalation ? '#fcd34d' : '#94a3b8'}
+                    className="font-mono text-[9.5px] uppercase"
+                    fill={edge.is_escalation ? '#FF5436' : '#A1A1AA'}
                   >
                     {edge.label}
                   </text>
@@ -299,11 +241,11 @@ export const DAGVisualizer: React.FC<Props> = ({
           })}
         </svg>
 
-        {/* HTML Interactive Nodes Layer */}
+        {/* Neo-Brutalist Interactive Nodes Layer */}
         {nodes.map((node) => {
           const pos = layout.positions.get(node.id);
           if (!pos) return null;
-          const palette = getNodePalette(node);
+          const style = getBrutalNodeStyle(node);
           const isSelected = selectedNodeId === node.id;
           const isRunning = node.status === 'running';
           const isEscalated = node.status === 'escalated';
@@ -318,48 +260,46 @@ export const DAGVisualizer: React.FC<Props> = ({
                 top: pos.y,
                 width: NODE_WIDTH,
                 height: NODE_HEIGHT,
+                borderColor: style.border,
+                boxShadow: isSelected
+                  ? `6px 6px 0px ${style.shadow}`
+                  : `4px 4px 0px ${style.shadow}`,
               }}
-              className={`group absolute flex flex-col justify-between rounded-xl border p-2.5 text-left backdrop-blur-md transition-all duration-200 ${
-                palette.bg
-              } ${palette.border} ${
-                isSelected
-                  ? 'ring-2 ring-cyan-400 ring-offset-2 ring-offset-[#070b15] scale-[1.02]'
-                  : 'hover:border-slate-400/70 hover:brightness-110'
-              } ${isRunning ? 'shadow-[0_0_24px_rgba(34,211,238,0.35)]' : ''} ${
-                node.is_escalation ? 'shadow-[0_0_22px_rgba(245,158,11,0.28)]' : ''
+              className={`absolute flex flex-col justify-between rounded-[5px] border-[1.5px] bg-[#111116] p-2.5 text-left transition-transform duration-150 ${
+                isSelected ? '-translate-x-0.5 -translate-y-0.5' : 'hover:-translate-x-0.5 hover:-translate-y-0.5'
               }`}
             >
               <div className="flex items-start justify-between gap-1.5">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <NodeIcon type={node.node_type} className={`shrink-0 ${palette.icon}`} />
-                  <span className="truncate text-xs font-semibold text-slate-100">
+                  <NodeIcon type={node.node_type} className={`shrink-0 ${style.accentText}`} />
+                  <span className="truncate font-display text-xs font-extrabold uppercase tracking-tight text-[#F4F4F0]">
                     {node.label}
                   </span>
                 </div>
                 <span className="shrink-0">
-                  {isRunning && <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />}
+                  {isRunning && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#3875F6]" />}
                   {node.status === 'completed' && (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="flex h-4 w-4 items-center justify-center rounded-[2px] bg-[#F4F4F0] text-[#09090B]">
+                      <Check className="h-3 w-3 stroke-[3]" />
+                    </span>
                   )}
-                  {isEscalated && <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />}
+                  {isEscalated && <AlertTriangle className="h-4 w-4 text-[#FF5436]" />}
                 </span>
               </div>
 
-              <div className="truncate font-mono text-[10px] text-slate-400">
-                {node.model_id || (node.is_escalation ? 'Dynamic Escalation' : node.node_type)}
+              <div className="truncate font-mono text-[10px] text-[#9A9AA6]">
+                {node.model_id || (node.is_escalation ? 'LIVE ESCALATION' : node.node_type.toUpperCase())}
               </div>
 
-              <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
-                <span className={`rounded border px-1.5 py-0.5 ${palette.badge}`}>
+              <div className="flex items-center justify-between gap-1 font-mono text-[10px] font-semibold">
+                <span className={`rounded-[3px] px-1.5 py-0.5 uppercase ${style.tagBg}`}>
                   {node.latency_ms > 0 ? `${node.latency_ms.toFixed(0)} ms` : node.status}
                 </span>
-                <span className="text-slate-400">
+                <span className="text-[#D4D4D8]">
                   {node.prompt_tokens + node.completion_tokens > 0
-                    ? `${node.prompt_tokens + node.completion_tokens} tok`
+                    ? `${node.prompt_tokens + node.completion_tokens} TOK`
                     : node.cost_usd > 0
                     ? `$${node.cost_usd.toFixed(5)}`
-                    : node.is_escalation
-                    ? 'ESCALATED'
                     : 'CPU'}
                 </span>
               </div>

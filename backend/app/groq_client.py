@@ -180,9 +180,17 @@ class GroqInferenceClient:
                                 attempts=attempt + 1,
                             )
                         if resp.status_code in (400, 404):
-                            # Model may be unavailable on this account; try next fallback model ID
+                            # Model may be unavailable on this account; extract Groq detail and try next fallback
+                            err_detail = ""
+                            try:
+                                body = resp.json()
+                                err_msg = (body.get("error") or {}).get("message")
+                                if err_msg:
+                                    err_detail = f" — {str(err_msg)[:160]}"
+                            except Exception:
+                                pass
                             last_error = GroqAPIError(
-                                f"Groq model {model_id} rejected request (HTTP {resp.status_code}).",
+                                f"Groq model {model_id} rejected request (HTTP {resp.status_code}){err_detail}.",
                                 status_code=resp.status_code,
                                 attempts=attempt + 1,
                             )

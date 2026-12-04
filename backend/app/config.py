@@ -42,7 +42,10 @@ class Settings:
         self.force_simulation: bool = (
             os.getenv("NEUROROUTE_FORCE_SIMULATION", "false").lower() == "true"
         )
-        self.db_path: Path = BASE_DIR / "data" / "neuroroute.db"
+        if os.getenv("VERCEL"):
+            self.db_path: Path = Path("/tmp/neuroroute.db")
+        else:
+            self.db_path = BASE_DIR / "data" / "neuroroute.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Strictly monotonic cost ordering:

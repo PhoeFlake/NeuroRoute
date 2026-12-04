@@ -48,6 +48,8 @@ export function plainNodeLabel(node: DAGNode): string {
       return 'Understand question';
     case 'rag':
       return 'Looked up in documents';
+    case 'web':
+      return 'Looked up online';
     case 'tool':
       return 'Calculator';
     case 'vision':

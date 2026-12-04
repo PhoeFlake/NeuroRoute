@@ -27,8 +27,10 @@ from .schemas import (
     RetrievedChunk,
     ToolExecutionResult,
     VerificationResult,
+    WebSource,
 )
 from .tools import execute_tools_for_query
+from .web_search import search_web_rag
 
 EventCallback = Callable[[Dict[str, Any]], Awaitable[None]]
 
@@ -86,6 +88,7 @@ def evaluate_confidence(
     threshold: float,
     can_escalate: bool,
     force_low_once: bool = False,
+    web_sources: Optional[List[WebSource]] = None,
 ) -> ConfidenceAssessment:
     """Multi-signal confidence estimator checking certainty, grounding, completeness, and verification."""
     ans_lower = answer.lower()
@@ -290,8 +293,9 @@ class NeuroRouteExecutor:
             },
         )
 
-        # Step 3: Preprocessing branches (Vision, RAG, Tools)
+        # Step 3: Preprocessing branches (Vision, RAG, Web RAG, Tools)
         rag_chunks: List[RetrievedChunk] = []
+        web_sources: List[WebSource] = []
         tool_results: List[ToolExecutionResult] = []
         vision_context: Optional[str] = None
 
@@ -351,11 +355,30 @@ class NeuroRouteExecutor:
             node.metadata = {"tool_count": len(t_res)}
             await emit("node_update", {"node": node.model_dump()})
 
+        async def run_web() -> None:
+            nonlocal web_sources
+            node = node_map["web_search"]
+            node.status = "running"
+            await emit("node_update", {"node": node.model_dump()})
+            sources, lat_ms = await search_web_rag(effective_query, max_results=3)
+            web_sources = sources
+            node.status = "completed"
+            node.latency_ms = max(1.0, lat_ms)
+            node.output_preview = (
+                f"Retrieved {len(sources)} online source(s)"
+                if sources
+                else "No online sources retrieved (offline or no match)"
+            )
+            node.metadata = {"sources_found": len(sources)}
+            await emit("node_update", {"node": node.model_dump()})
+
         parallel_tasks = []
         if "vision_encoder" in node_map:
             parallel_tasks.append(run_vision())
         if "rag_retriever" in node_map:
             parallel_tasks.append(run_rag())
+        if "web_search" in node_map:
+            parallel_tasks.append(run_web())
         if "tool_executor" in node_map:
             parallel_tasks.append(run_tool())
 
@@ -376,6 +399,7 @@ class NeuroRouteExecutor:
         messages = self._build_messages(
             effective_query,
             rag_chunks=rag_chunks,
+            web_sources=web_sources,
             tool_results=tool_results,
             vision_context=vision_context,
             tier=primary_tier,
@@ -449,6 +473,7 @@ class NeuroRouteExecutor:
             tier=current_tier,
             profile=profile,
             rag_chunks=rag_chunks,
+            web_sources=web_sources,
             tool_results=tool_results,
             verification=verification,
             threshold=request.budget.confidence_threshold,
@@ -512,6 +537,7 @@ class NeuroRouteExecutor:
                 esc_messages = self._build_messages(
                     effective_query,
                     rag_chunks=rag_chunks,
+                    web_sources=web_sources,
                     tool_results=tool_results,
                     vision_context=vision_context,
                     tier=next_tier,
@@ -667,6 +693,7 @@ class NeuroRouteExecutor:
             nodes=nodes,
             edges=edges,
             rag_chunks=rag_chunks,
+            web_sources=web_sources,
             tool_results=tool_results,
             confidence=confidence,
             verification=verification,
@@ -763,6 +790,7 @@ class NeuroRouteExecutor:
     def _build_messages(
         query: str,
         rag_chunks: List[RetrievedChunk],
+        web_sources: List[WebSource],
         tool_results: List[ToolExecutionResult],
         vision_context: Optional[str],
         tier: str,
@@ -794,6 +822,14 @@ class NeuroRouteExecutor:
             )
             user_blocks.append(
                 f"Retrieved Knowledge-Base Context (cite document titles when using facts):\n{rag_str}"
+            )
+        if web_sources:
+            web_str = "\n".join(
+                f"[Web {i+1}] ({s.title} — {s.url}): {s.snippet}"
+                for i, s in enumerate(web_sources)
+            )
+            user_blocks.append(
+                f"Live Online Search Context (use these facts and reference source titles when helpful):\n{web_str}"
             )
         if tool_results:
             tool_str = "\n".join(

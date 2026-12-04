@@ -59,9 +59,20 @@ def build_initial_dag(
     if profile.needs_audio:
         add_edge("audio_stt", "input_estimator", "transcript")
 
-    # Fair tool access: fixed_small gets the exact same Calculator tool when tools are enabled
-    if mode == "fixed_small":
+    # Fair tool access: fixed_small and fixed_medium get the exact same Calculator tool (+ RAG for medium when triggered)
+    if mode in ("fixed_small", "fixed_medium"):
+        tier_key = "small" if mode == "fixed_small" else "medium"
         aux_nodes: List[DAGNode] = []
+        if mode == "fixed_medium" and profile.needs_rag:
+            aux_nodes.append(
+                DAGNode(
+                    id="rag_retriever",
+                    label="Hybrid Vector RAG",
+                    node_type="rag",
+                    stage=est_stage + 1,
+                    lane=len(aux_nodes),
+                )
+            )
         if profile.needs_tool:
             aux_nodes.append(
                 DAGNode(
@@ -69,29 +80,31 @@ def build_initial_dag(
                     label=f"Tool: {profile.detected_tool or 'python_sandbox'}",
                     node_type="tool",
                     stage=est_stage + 1,
-                    lane=0,
+                    lane=len(aux_nodes),
                 )
             )
-            nodes.append(aux_nodes[0])
-            add_edge(prev_entry, "tool_executor", "tool")
+        for aux in aux_nodes:
+            nodes.append(aux)
+            add_edge(prev_entry, aux.id, aux.node_type)
 
         llm_stage = est_stage + (2 if aux_nodes else 1)
         llm_id = "llm_primary"
         nodes.append(
             DAGNode(
                 id=llm_id,
-                label=settings.models["small"].display_name,
+                label=settings.models[tier_key].display_name,
                 node_type="llm",
-                model_id=settings.models["small"].model_id,
-                tier="small",
+                model_id=settings.models[tier_key].model_id,
+                tier=tier_key,
                 stage=llm_stage,
                 lane=0,
             )
         )
         if aux_nodes:
-            add_edge("tool_executor", llm_id, "evidence")
+            for aux in aux_nodes:
+                add_edge(aux.id, llm_id, "evidence")
         else:
-            add_edge(prev_entry, llm_id, "fixed-small")
+            add_edge(prev_entry, llm_id, mode)
 
         nodes.append(
             DAGNode(
@@ -191,6 +204,16 @@ def build_initial_dag(
                 id="rag_retriever",
                 label="Hybrid Vector RAG",
                 node_type="rag",
+                stage=est_stage + 1,
+                lane=len(aux_nodes),
+            )
+        )
+    if profile.needs_web_search:
+        aux_nodes.append(
+            DAGNode(
+                id="web_search",
+                label="Online Web RAG",
+                node_type="web",
                 stage=est_stage + 1,
                 lane=len(aux_nodes),
             )

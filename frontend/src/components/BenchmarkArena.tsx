@@ -208,6 +208,16 @@ export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
               </div>
             )}
 
+            {summary.mixed_grading && (
+              <div className="flex items-center gap-3 rounded-[5px] border-[1.5px] border-[#FF5436] bg-[#FF5436]/15 px-4 py-3 text-base text-[#F4F4F0]">
+                <AlertTriangle className="h-5 w-5 shrink-0 text-[#FF5436]" />
+                <span>
+                  Mixed grading: the judge model hit a rate limit on part of this run, so some
+                  questions used the fallback rubric checker instead.
+                </span>
+              </div>
+            )}
+
             <p className="text-sm text-[#A1A1AA]">
               How accuracy is judged: numeric answers use a negation-safe exact check, and open
               questions are graded against a rubric by a separate judge model

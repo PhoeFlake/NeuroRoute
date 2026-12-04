@@ -214,16 +214,24 @@ class GroqInferenceClient:
                         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                         choice = data["choices"][0]
                         content = (choice["message"].get("content") or "").strip()
+                        # Strip complete <think>...</think> blocks and any truncated unclosed <think> prefix
                         content = re.sub(
                             r"<think>.*?</think>", "", content, flags=re.DOTALL
-                        ).strip()
+                        )
+                        content = re.sub(r"<think>.*$", "", content, flags=re.DOTALL).strip()
                         usage = data.get("usage", {})
                         prompt_tokens = int(
                             usage.get("prompt_tokens", self._approx_tokens(messages))
                         )
-                        completion_tokens = int(
+                        # Groq includes reasoning tokens in completion_tokens; guard if returned separately
+                        raw_comp = int(
                             usage.get("completion_tokens", max(1, len(content.split()) * 1.3))
                         )
+                        reasoning_tokens = int(
+                            usage.get("reasoning_tokens", 0)
+                            or (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+                        )
+                        completion_tokens = max(raw_comp, raw_comp + reasoning_tokens if raw_comp < reasoning_tokens else raw_comp)
                         cost_usd = settings.estimate_cost_usd(
                             tier, prompt_tokens, completion_tokens
                         )

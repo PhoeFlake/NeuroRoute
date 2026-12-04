@@ -46,6 +46,7 @@ const DEFAULT_BUDGET: BudgetConfig = {
   max_escalations: 2,
   allow_verification: true,
   allow_rag: true,
+  allow_web_search: true,
   allow_tools: true,
 };
 
@@ -267,6 +268,7 @@ export const InferenceStudio: React.FC<Props> = ({
     ? [
         `Picked the ${tierLabel(response.complexity.estimated_tier)} model`,
         response.rag_chunks.length > 0 ? 'looked up in your documents' : null,
+        (response.web_sources?.length || 0) > 0 ? 'searched online sources' : null,
         response.tool_results.length > 0 ? 'used Calculator' : null,
       ]
         .filter(Boolean)
@@ -551,6 +553,15 @@ export const InferenceStudio: React.FC<Props> = ({
               <label className="flex items-center gap-2.5">
                 <input
                   type="checkbox"
+                  checked={budget.allow_web_search ?? true}
+                  onChange={(e) => setBudget({ ...budget, allow_web_search: e.target.checked })}
+                  className="h-4 w-4 accent-[#3875F6]"
+                />
+                Search online when documents don&apos;t have it
+              </label>
+              <label className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
                   checked={budget.allow_tools}
                   onChange={(e) => setBudget({ ...budget, allow_tools: e.target.checked })}
                   className="h-4 w-4 accent-[#3875F6]"
@@ -617,6 +628,27 @@ export const InferenceStudio: React.FC<Props> = ({
             <div className="mt-5 space-y-2 text-base">
               {renderFormattedText(response.answer)}
             </div>
+
+            {response.web_sources && response.web_sources.length > 0 && (
+              <div className="mt-5 rounded-[5px] border border-[#3875F6]/70 bg-[#09090B] p-4">
+                <div className="font-mono text-xs text-[#3875F6]">Sources from the web</div>
+                <ul className="mt-2 space-y-1.5 text-sm">
+                  {response.web_sources.map((src, idx) => (
+                    <li key={idx}>
+                      <a
+                        href={src.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-medium text-[#F4F4F0] underline decoration-[#3875F6] underline-offset-4 hover:text-[#3875F6]"
+                      >
+                        {src.title}
+                      </a>
+                      <span className="ml-2 font-mono text-xs text-[#8E8E9B]">({src.engine})</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="mt-6 border-t border-[#F4F4F0]/20 pt-5 text-base text-[#D4D4D8]">
               {buildAnswerSummaryLine(response)}

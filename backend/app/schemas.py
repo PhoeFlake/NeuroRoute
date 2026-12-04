@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 RiskLevel = Literal["low", "medium", "high"]
 NodeStatus = Literal["pending", "running", "completed", "skipped", "escalated", "failed"]
-PipelineMode = Literal["adaptive", "fixed_small", "fixed_large"]
+PipelineMode = Literal["adaptive", "fixed_small", "fixed_medium", "fixed_large"]
 ExecutionMode = Literal["live_groq", "simulation", "mixed"]
 
 
@@ -19,6 +19,7 @@ class BudgetConfig(BaseModel):
     max_escalations: int = Field(default=2, ge=0, le=3)
     allow_verification: bool = True
     allow_rag: bool = True
+    allow_web_search: bool = True
     allow_tools: bool = True
 
 
@@ -40,6 +41,7 @@ class ComplexityProfile(BaseModel):
     estimated_tier: Literal["small", "medium", "large"]
     needs_rag: bool
     rag_top_similarity: float = 0.0
+    needs_web_search: bool = False
     needs_tool: bool
     detected_tool: Optional[str] = None
     needs_vision: bool = False
@@ -83,6 +85,13 @@ class RetrievedChunk(BaseModel):
     category: str
     chunk_text: str
     similarity: float
+
+
+class WebSource(BaseModel):
+    title: str
+    url: str
+    snippet: str
+    engine: str = "wikipedia"
 
 
 class ToolExecutionResult(BaseModel):
@@ -141,6 +150,7 @@ class InferenceResponse(BaseModel):
     nodes: List[DAGNode]
     edges: List[DAGEdge]
     rag_chunks: List[RetrievedChunk] = Field(default_factory=list)
+    web_sources: List[WebSource] = Field(default_factory=list)
     tool_results: List[ToolExecutionResult] = Field(default_factory=list)
     confidence: ConfidenceAssessment
     verification: Optional[VerificationResult] = None
@@ -202,7 +212,9 @@ class BenchmarkSummary(BaseModel):
     timestamp: str
     execution_mode: ExecutionMode
     grading_method: str = "negation_safe_numeric_rubric"
+    mixed_grading: bool = False
     judge_model: Optional[str] = None
+    judge_total_cost_usd: float = 0.0
     total_cases: int
     adaptive_avg_latency_ms: float
     fixed_small_avg_latency_ms: float

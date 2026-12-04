@@ -9,6 +9,7 @@ from typing import List, Optional, Tuple
 from .rag_store import rag_store
 from .schemas import BudgetConfig, ComplexityProfile, RiskLevel
 from .tools import detect_tool_type
+from .web_search import should_trigger_web_search
 
 
 HIGH_RISK_PATTERNS = [
@@ -104,6 +105,14 @@ class ComplexityEstimator:
             score += 0.14
             signals.append(f"Deterministic tool required: {detected_tool}")
 
+        # 5b. Live Online Web RAG when local documents didn't match
+        needs_web_search = bool(
+            budget.allow_web_search and should_trigger_web_search(q, needs_rag, needs_tool)
+        )
+        if needs_web_search:
+            score += 0.14
+            signals.append("External fact lookup -> Online Web RAG")
+
         # 6. Multimodal detection
         if has_image:
             score += 0.18
@@ -159,6 +168,7 @@ class ComplexityEstimator:
             estimated_tier=estimated_tier,
             needs_rag=needs_rag,
             rag_top_similarity=top_sim,
+            needs_web_search=needs_web_search,
             needs_tool=needs_tool,
             detected_tool=detected_tool,
             needs_vision=has_image,

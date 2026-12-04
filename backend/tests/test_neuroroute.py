@@ -71,6 +71,14 @@ def test_monotonic_tier_pricing_and_next_tier_escalation():
     assert esc_nodes[0]["tier"] == "medium"
     assert "0.05" in data["answer"]
 
+    # Verify failed/initial small attempt AND escalated attempt are BOTH charged in total_cost_usd
+    primary_node = next(n for n in data["nodes"] if n["id"] == "llm_primary")
+    assert primary_node["cost_usd"] > 0
+    assert esc_nodes[0]["cost_usd"] > 0
+    expected_total_cost = round(sum(n["cost_usd"] for n in data["nodes"]), 6)
+    assert abs(data["metrics"]["total_cost_usd"] - expected_total_cost) < 1e-6
+    assert data["metrics"]["total_cost_usd"] > primary_node["cost_usd"]
+
 
 def test_easy_query_routes_to_small_without_escalation():
     res = client.post(
@@ -200,6 +208,20 @@ def test_execution_mode_truthful_mixed_detection():
     assert mode_live == "live_groq"
     assert live_n2 == 2 and sim_n2 == 0
     assert notice2 is None
+
+
+def test_web_search_rag_node_triggers_for_external_queries():
+    res = client.post(
+        "/api/infer",
+        json={
+            "query": "Search online for the history of the Apollo 11 moon landing mission.",
+            "mode": "adaptive",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["complexity"]["needs_web_search"] is True
+    assert any(n["id"] == "web_search" for n in data["nodes"])
 
 
 def test_live_mode_429_retries_and_does_not_fabricate_answer():

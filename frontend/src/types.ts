@@ -9,6 +9,7 @@ export interface BudgetConfig {
   max_escalations: number;
   allow_verification: boolean;
   allow_rag: boolean;
+  allow_web_search?: boolean;
   allow_tools: boolean;
 }
 
@@ -75,6 +76,13 @@ export interface RetrievedChunk {
   similarity: number;
 }
 
+export interface WebSource {
+  title: string;
+  url: string;
+  snippet: string;
+  engine: string;
+}
+
 export interface ToolExecutionResult {
   tool_name: string;
   expression: string;
@@ -131,6 +139,7 @@ export interface InferenceResponse {
   nodes: DAGNode[];
   edges: DAGEdge[];
   rag_chunks: RetrievedChunk[];
+  web_sources?: WebSource[];
   tool_results: ToolExecutionResult[];
   confidence: ConfidenceAssessment;
   verification: VerificationResult | null;
@@ -229,7 +238,9 @@ export interface BenchmarkSummary {
   timestamp: string;
   execution_mode: ExecutionMode;
   grading_method?: string;
+  mixed_grading?: boolean;
   judge_model?: string | null;
+  judge_total_cost_usd?: number;
   total_cases: number;
   adaptive_avg_latency_ms: number;
   fixed_small_avg_latency_ms: number;

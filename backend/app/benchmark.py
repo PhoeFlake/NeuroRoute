@@ -195,8 +195,12 @@ async def grade_with_llm_judge(
     query: str,
     reference_answer: str,
     candidate_answer: str,
-) -> float:
-    """Grade candidate answer on a strict 0.0 / 0.5 / 1.0 rubric using a separate judge model."""
+) -> tuple[float, float]:
+    """Grade candidate answer on a strict 0.0 / 0.5 / 1.0 rubric using a separate judge model.
+
+    Returns (score, judge_cost_usd). Uses temperature=0.0 and max_tokens=512 so reasoning
+    models like qwen/qwen3-32b never truncate before emitting SCORE:.
+    """
     messages = [
         {
             "role": "system",
@@ -207,7 +211,7 @@ async def grade_with_llm_judge(
                 "- 1.0: Factually correct, agrees with the reference answer, no contradictions or wrong numbers.\n"
                 "- 0.5: Partially correct (has some right facts but misses key items or hedges).\n"
                 "- 0.0: Incorrect, contradicts the reference, negates the right answer, or refuses without answering.\n"
-                "Respond strictly with:\n"
+                "Do not explain at length. Respond strictly with:\n"
                 "SCORE: <0.0 | 0.5 | 1.0>\n"
                 "REASON: <one concise sentence>"
             ),
@@ -224,33 +228,37 @@ async def grade_with_llm_judge(
     res = await groq_client.chat_completion(
         tier="judge",
         messages=messages,
-        max_tokens=120,
+        max_tokens=512,
         temperature=0.0,
         context_hints={"role": "judge", "user_query": query},
     )
     m = re.search(r"SCORE:\s*(1\.0|1|0\.5|0\.0|0)", res.content)
-    if m:
-        return round(max(0.0, min(1.0, float(m.group(1)))), 3)
-    return 0.0
+    score = round(max(0.0, min(1.0, float(m.group(1)))), 3) if m else 0.0
+    return score, res.cost_usd
 
 
-async def grade_case_answer(item: Dict[str, Any], candidate_answer: str) -> float:
-    """Grade fairly with zero grounding bonus: negation-safe numeric check + separate LLM rubric judge in live mode."""
+async def grade_case_answer(item: Dict[str, Any], candidate_answer: str) -> tuple[float, str, float]:
+    """Grade fairly with zero grounding bonus. Returns (score, grader_used, judge_cost_usd)."""
     if item.get("grade_type") == "numeric" and item.get("expected_numbers"):
-        return grade_numeric_negation_safe(candidate_answer, item["expected_numbers"])
+        return grade_numeric_negation_safe(candidate_answer, item["expected_numbers"]), "numeric", 0.0
 
     if settings.is_live:
         try:
-            return await grade_with_llm_judge(
+            score, j_cost = await grade_with_llm_judge(
                 query=item["query"],
                 reference_answer=item["reference_answer"],
                 candidate_answer=candidate_answer,
             )
+            return score, "llm_judge", j_cost
         except GroqAPIError:
-            # Never fabricate judge scores silently on rate limit — fall back explicitly to negation-safe rubric
-            return grade_rubric_negation_safe(candidate_answer, item.get("expected_facts", []))
+            # Explicit fallback — caller tracks mixed_grading so two graders are never mixed silently
+            return (
+                grade_rubric_negation_safe(candidate_answer, item.get("expected_facts", [])),
+                "fallback_rubric",
+                0.0,
+            )
 
-    return grade_rubric_negation_safe(candidate_answer, item.get("expected_facts", []))
+    return grade_rubric_negation_safe(candidate_answer, item.get("expected_facts", [])), "offline_rubric", 0.0
 
 
 def _aggregate_modes(modes: List[ExecutionMode]) -> ExecutionMode:
@@ -271,11 +279,14 @@ async def run_benchmark_suite(
     total = len(dataset)
     results: List[BenchmarkCaseResult] = []
     observed_modes: List[ExecutionMode] = []
+    graders_used: set[str] = set()
+    judge_total_cost = 0.0
     budget = BudgetConfig(
         max_cost_usd=0.02,
         max_latency_ms=8000,
         confidence_threshold=0.78,
         max_escalations=2,
+        allow_web_search=False,
     )
 
     for idx, item in enumerate(dataset, start=1):
@@ -310,9 +321,11 @@ async def run_benchmark_suite(
             ]
         )
 
-        adapt_score = await grade_case_answer(item, adapt.answer)
-        small_score = await grade_case_answer(item, small.answer)
-        large_score = await grade_case_answer(item, large.answer)
+        adapt_score, g1, jc1 = await grade_case_answer(item, adapt.answer)
+        small_score, g2, jc2 = await grade_case_answer(item, small.answer)
+        large_score, g3, jc3 = await grade_case_answer(item, large.answer)
+        graders_used.update([g1, g2, g3])
+        judge_total_cost += jc1 + jc2 + jc3
 
         results.append(
             BenchmarkCaseResult(
@@ -369,7 +382,16 @@ async def run_benchmark_suite(
     esc_rate = round((sum(1 for r in results if r.adaptive_escalated) / n) * 100.0, 1)
 
     agg_mode = _aggregate_modes(observed_modes)
-    judge_model_id = settings.models["judge"].model_id if settings.is_live else None
+    judge_model_id = settings.models["judge"].model_id if "llm_judge" in graders_used else None
+    is_mixed_grading = "llm_judge" in graders_used and "fallback_rubric" in graders_used
+    if is_mixed_grading:
+        grading_label = "mixed grading (LLM judge + fallback rubric on rate limit)"
+    elif "llm_judge" in graders_used:
+        grading_label = "llm_judge_rubric + negation_safe_numeric"
+    elif "fallback_rubric" in graders_used:
+        grading_label = "fallback_rubric (judge unavailable) + negation_safe_numeric"
+    else:
+        grading_label = "negation_safe_numeric_rubric (demo mode)"
 
     # Calibrate Ask & Learning "Estimated vs always-large" baselines from this measured Compare run
     self_optimizer.record_benchmark_calibration(
@@ -383,12 +405,10 @@ async def run_benchmark_suite(
         benchmark_id=f"bench-{uuid.uuid4().hex[:8]}",
         timestamp=datetime.now(timezone.utc).isoformat(),
         execution_mode=agg_mode,
-        grading_method=(
-            "llm_judge_rubric + negation_safe_numeric"
-            if settings.is_live
-            else "negation_safe_numeric_rubric (demo mode)"
-        ),
+        grading_method=grading_label,
+        mixed_grading=is_mixed_grading,
         judge_model=judge_model_id,
+        judge_total_cost_usd=round(judge_total_cost, 6),
         total_cases=n,
         adaptive_avg_latency_ms=adapt_avg_lat,
         fixed_small_avg_latency_ms=small_avg_lat,

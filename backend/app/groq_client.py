@@ -42,6 +42,7 @@ class GroqInferenceClient:
 
     def __init__(self) -> None:
         self._available_models_cache: Optional[set[str]] = None
+        self._unavailable_models: set[str] = set()
         self.max_retries: int = 3
         self.retry_base_delay_s: float = 0.6
 
@@ -74,6 +75,7 @@ class GroqInferenceClient:
                 data = resp.json()
                 ids = sorted(item["id"] for item in data.get("data", []) if "id" in item)
                 self._available_models_cache = set(ids)
+                self._unavailable_models.clear()
                 return ids
         except Exception:
             return [spec.model_id for spec in settings.models.values()]
@@ -140,8 +142,9 @@ class GroqInferenceClient:
         if self._available_models_cache:
             available = [m for m in candidates if m in self._available_models_cache]
             if available:
-                return available
-        return candidates
+                candidates = available
+        usable = [m for m in candidates if m not in self._unavailable_models]
+        return usable or candidates
 
     async def chat_completion(
         self,
@@ -173,14 +176,14 @@ class GroqInferenceClient:
                             headers=self._headers(),
                             json=payload,
                         )
-                        if resp.status_code in (401, 403):
+                        if resp.status_code == 401:
                             raise GroqAPIError(
                                 "Groq rejected your API key (HTTP 401). Check Connection settings.",
                                 status_code=resp.status_code,
                                 attempts=attempt + 1,
                             )
-                        if resp.status_code in (400, 404):
-                            # Model may be unavailable on this account; extract Groq detail and try next fallback
+                        if resp.status_code in (400, 403, 404):
+                            # Model may be restricted/terms-gated (403) or unavailable (404); extract detail and try next fallback
                             err_detail = ""
                             try:
                                 body = resp.json()
@@ -189,6 +192,8 @@ class GroqInferenceClient:
                                     err_detail = f" — {str(err_msg)[:160]}"
                             except Exception:
                                 pass
+                            if resp.status_code in (403, 404):
+                                self._unavailable_models.add(model_id)
                             last_error = GroqAPIError(
                                 f"Groq model {model_id} rejected request (HTTP {resp.status_code}){err_detail}.",
                                 status_code=resp.status_code,
@@ -241,7 +246,7 @@ class GroqInferenceClient:
                         )
                         completion_tokens = max(raw_comp, raw_comp + reasoning_tokens if raw_comp < reasoning_tokens else raw_comp)
                         cost_usd = settings.estimate_cost_usd(
-                            tier, prompt_tokens, completion_tokens
+                            tier, prompt_tokens, completion_tokens, model_id=model_id
                         )
                         return LLMCallResult(
                             content=content,

@@ -48,47 +48,47 @@ class Settings:
             self.db_path = BASE_DIR / "data" / "neuroroute.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Strictly monotonic cost ordering across active Groq models:
-        # small ($0.05/$0.08) < medium ($0.17/$0.36) < large ($0.33/$0.71)
+        # Strictly monotonic cost ordering across verified unrestricted Groq models:
+        # small ($0.17/$0.36) < medium ($0.33/$0.71) < large ($0.80/$4.00)
         self.models: Dict[str, ModelSpec] = {
             "small": ModelSpec(
                 tier="small",
-                model_id=os.getenv("NEUROROUTE_MODEL_SMALL", "allam-2-7b"),
-                display_name="ALLaM 2 7B Fast",
-                provider="Groq LPU",
-                input_cost_per_1m=0.05,
-                output_cost_per_1m=0.08,
-                avg_tps=520,
-                context_window=4096,
-                capabilities=("fast_qa", "classification", "summarization"),
-                fallback_ids=("allam-2-7b", "openai/gpt-oss-20b"),
-                pricing_note="Groq 7B partner tier (nominal $0.05/$0.08 modeling rate; check Groq Console billing)",
-            ),
-            "medium": ModelSpec(
-                tier="medium",
-                model_id=os.getenv("NEUROROUTE_MODEL_MEDIUM", "openai/gpt-oss-20b"),
-                display_name="GPT-OSS 20B Balanced",
+                model_id=os.getenv("NEUROROUTE_MODEL_SMALL", "openai/gpt-oss-20b"),
+                display_name="GPT-OSS 20B Fast",
                 provider="Groq LPU",
                 input_cost_per_1m=0.17,
                 output_cost_per_1m=0.36,
                 avg_tps=380,
                 context_window=131072,
-                capabilities=("rag_synthesis", "reasoning", "code", "tool_synthesis"),
-                fallback_ids=("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
+                capabilities=("fast_qa", "classification", "summarization"),
+                fallback_ids=("openai/gpt-oss-20b", "openai/gpt-oss-120b"),
                 pricing_note="Groq published developer rate",
             ),
-            "large": ModelSpec(
-                tier="large",
-                model_id=os.getenv("NEUROROUTE_MODEL_LARGE", "openai/gpt-oss-120b"),
-                display_name="GPT-OSS 120B Reasoning",
+            "medium": ModelSpec(
+                tier="medium",
+                model_id=os.getenv("NEUROROUTE_MODEL_MEDIUM", "openai/gpt-oss-120b"),
+                display_name="GPT-OSS 120B Balanced",
                 provider="Groq LPU",
                 input_cost_per_1m=0.33,
                 output_cost_per_1m=0.71,
                 avg_tps=210,
                 context_window=131072,
-                capabilities=("deep_reasoning", "high_risk", "complex_planning"),
-                fallback_ids=("openai/gpt-oss-120b", "qwen/qwen3.8-27b"),
+                capabilities=("rag_synthesis", "reasoning", "code", "tool_synthesis"),
+                fallback_ids=("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
                 pricing_note="Groq published developer rate",
+            ),
+            "large": ModelSpec(
+                tier="large",
+                model_id=os.getenv("NEUROROUTE_MODEL_LARGE", "qwen/qwen3.8-27b"),
+                display_name="Qwen3.8 27B Reasoning",
+                provider="Groq LPU",
+                input_cost_per_1m=0.80,
+                output_cost_per_1m=4.00,
+                avg_tps=260,
+                context_window=131072,
+                capabilities=("deep_reasoning", "high_risk", "complex_planning"),
+                fallback_ids=("qwen/qwen3.8-27b", "openai/gpt-oss-120b"),
+                pricing_note="Groq preview rate",
             ),
             "verifier": ModelSpec(
                 tier="verifier",
@@ -166,8 +166,14 @@ class Settings:
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         audio_seconds: float = 0.0,
+        model_id: Optional[str] = None,
     ) -> float:
         spec = self.models[tier]
+        if model_id and model_id != spec.model_id:
+            for candidate in self.models.values():
+                if candidate.model_id == model_id:
+                    spec = candidate
+                    break
         if tier == "audio":
             return round((audio_seconds / 3600.0) * spec.audio_cost_per_hour, 6)
         cost = (

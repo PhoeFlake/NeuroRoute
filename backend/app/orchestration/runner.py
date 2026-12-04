@@ -25,10 +25,12 @@ from ..schemas import (
     WebSource,
 )
 from .controls import BudgetController, LoopGuard
+from .critic import OrchestrationCritic, evaluate_critic_triggers
 from .gate import should_orchestrate
 from .planner import MAX_PLANNER_DEPTH, MAX_PLANNER_SUBTASKS, OrchestrationPlanner
 from .registry import WorkerContext, WorkerRegistry
 from .schemas import (
+    CriticOutcome,
     OrchestrationTrace,
     PlannerOutcome,
     SubtaskSpec,
@@ -61,9 +63,11 @@ class OrchestrationRunner:
         self,
         registry: Optional[WorkerRegistry] = None,
         planner: Optional[OrchestrationPlanner] = None,
+        critic: Optional[OrchestrationCritic] = None,
     ) -> None:
         self.registry = registry or build_default_registry()
         self.planner = planner or OrchestrationPlanner(self.registry)
+        self.critic = critic or OrchestrationCritic()
 
     async def execute(
         self,
@@ -523,6 +527,204 @@ class OrchestrationRunner:
                 )
             final_stage += 1
 
+        # Step 6b: Stage 2 Conditional Critic (runs ONLY on risk flag, worker failure, or disagreement)
+        worker_specs_map = {s.name: s for s in self.registry.list_specs(include_disabled=True)}
+        critic_triggers = evaluate_critic_triggers(profile, ordered_results, worker_specs_map)
+        critic_outcome: Optional[CriticOutcome] = None
+        if critic_triggers:
+            critic_outcome = await self.critic.review(
+                query=effective_query,
+                plan=plan,
+                worker_results=ordered_results,
+                draft_answer=final_answer,
+                trigger_reasons=critic_triggers,
+            )
+            if critic_outcome.cost_usd > 0 or critic_outcome.prompt_tokens > 0:
+                call_simulated_flags.append(critic_outcome.simulated)
+            budget_ctrl.record_overhead(critic_outcome.cost_usd, critic_outcome.latency_ms)
+
+            critic_node_id = "orchestration_critic"
+            nodes.append(
+                DAGNode(
+                    id=critic_node_id,
+                    label="Critic Review",
+                    node_type="critic",
+                    model_id=critic_outcome.critic_model,
+                    tier=critic_outcome.critic_tier,
+                    stage=final_stage,
+                    lane=0,
+                    status="escalated" if critic_outcome.verdict == "revise_subtask" else "completed",
+                    latency_ms=critic_outcome.latency_ms,
+                    prompt_tokens=critic_outcome.prompt_tokens,
+                    completion_tokens=critic_outcome.completion_tokens,
+                    cost_usd=critic_outcome.cost_usd,
+                    output_preview=f"{critic_outcome.verdict.upper()}: {critic_outcome.critique[:120]}",
+                    metadata={
+                        "triggers": critic_triggers,
+                        "verdict": critic_outcome.verdict,
+                        "target_subtask_id": critic_outcome.target_subtask_id,
+                        "simulated": critic_outcome.simulated,
+                    },
+                )
+            )
+            prev_source = (
+                "orchestration_synthesizer"
+                if any(n.id == "orchestration_synthesizer" for n in nodes)
+                else f"worker_{waves[-1][-1].id}"
+            )
+            edges.append(
+                DAGEdge(
+                    id="e-to-critic",
+                    source=prev_source,
+                    target=critic_node_id,
+                    label="audit",
+                )
+            )
+            final_stage += 1
+
+            # Max 1 single-subtask retry total, stepped up 1 tier
+            if (
+                critic_outcome.verdict == "revise_subtask"
+                and critic_outcome.target_subtask_id
+            ):
+                target_id = critic_outcome.target_subtask_id
+                target_spec = next((st for st in plan.subtasks if st.id == target_id), None)
+                target_worker = self.registry.get(target_spec.worker) if target_spec else None
+                prior_res = results_by_id.get(target_id)
+
+                if target_spec and target_worker and target_worker.spec.enabled:
+                    ok_budget, _ = budget_ctrl.can_execute(f"{target_id}_retry", target_worker.spec)
+                    if ok_budget:
+                        prior_tier = (
+                            prior_res.tier
+                            if prior_res and prior_res.tier in _TIER_ORDER
+                            else target_worker.spec.min_tier
+                        )
+                        stepped_tier = _TIER_BY_RANK[min(2, _TIER_ORDER.get(prior_tier, 0) + 1)]
+                        revised_subtask = target_spec.model_copy(
+                            update={
+                                "instruction": (
+                                    f"{target_spec.instruction}\n"
+                                    f"[Critic revision guidance]: {critic_outcome.critique}"
+                                )[:1200]
+                            }
+                        )
+                        retry_ctx = WorkerContext(
+                            run_id=run_id,
+                            query=effective_query,
+                            subtask=revised_subtask,
+                            profile=profile,
+                            budget=request.budget,
+                            tier=stepped_tier,
+                            upstream_results=dict(results_by_id),
+                            collected_rag_chunks=collected_rag_chunks,
+                            collected_web_sources=collected_web_sources,
+                            collected_tool_results=collected_tool_results,
+                            wave=len(waves),
+                        )
+                        try:
+                            retry_res = await asyncio.wait_for(
+                                target_worker.execute(retry_ctx),
+                                timeout=target_worker.spec.timeout_s,
+                            )
+                        except asyncio.TimeoutError:
+                            retry_res = WorkerExecutionResult(
+                                subtask_id=target_id,
+                                worker_name=target_worker.spec.name,
+                                tier=stepped_tier,
+                                status="failed",
+                                success=False,
+                                output="",
+                                latency_ms=target_worker.spec.timeout_s * 1000.0,
+                                error=f"Retry timed out after {target_worker.spec.timeout_s}s.",
+                                attempt=2,
+                                wave=len(waves),
+                            )
+                        except Exception as exc:
+                            retry_res = WorkerExecutionResult(
+                                subtask_id=target_id,
+                                worker_name=target_worker.spec.name,
+                                tier=stepped_tier,
+                                status="failed",
+                                success=False,
+                                output="",
+                                error=f"Retry failed: {str(exc)[:160]}",
+                                attempt=2,
+                                wave=len(waves),
+                            )
+
+                        retry_res = retry_res.model_copy(update={"attempt": 2})
+                        if retry_res.model_id:
+                            call_simulated_flags.append(retry_res.simulated)
+                        ordered_results.append(retry_res)
+                        if persist:
+                            self_optimizer.record_worker_run(run_id, retry_res)
+
+                        helped = bool(
+                            retry_res.success
+                            and retry_res.output.strip()
+                            and (
+                                prior_res is None
+                                or not prior_res.success
+                                or retry_res.output.strip() != prior_res.output.strip()
+                            )
+                        )
+                        critic_outcome = critic_outcome.model_copy(
+                            update={
+                                "revised_subtask_ran": True,
+                                "revision_helped": helped,
+                                "retry_worker_name": retry_res.worker_name,
+                                "retry_tier": stepped_tier,
+                                "retry_cost_usd": retry_res.cost_usd,
+                                "retry_latency_ms": retry_res.latency_ms,
+                            }
+                        )
+                        if helped:
+                            results_by_id[target_id] = retry_res
+                            if retry_res.worker_name in ("writer_reasoner", "specialist"):
+                                final_answer = retry_res.output.strip()
+                                answer_tier = stepped_tier
+
+                        retry_node_id = f"worker_{target_id}_retry"
+                        nodes.append(
+                            DAGNode(
+                                id=retry_node_id,
+                                label=f"{retry_res.worker_name} retry ({target_id})",
+                                node_type="worker",
+                                model_id=retry_res.model_id,
+                                tier=retry_res.tier,
+                                stage=final_stage,
+                                lane=0,
+                                status="completed" if retry_res.success else "failed",
+                                is_escalation=True,
+                                latency_ms=retry_res.latency_ms,
+                                prompt_tokens=retry_res.prompt_tokens,
+                                completion_tokens=retry_res.completion_tokens,
+                                cost_usd=retry_res.cost_usd,
+                                output_preview=(retry_res.output or retry_res.error or "")[:160],
+                                metadata={
+                                    "worker_name": retry_res.worker_name,
+                                    "subtask_id": target_id,
+                                    "attempt": 2,
+                                    "revision_helped": helped,
+                                    "simulated": retry_res.simulated,
+                                },
+                            )
+                        )
+                        edges.append(
+                            DAGEdge(
+                                id=f"e-critic-retry-{target_id}",
+                                source=critic_node_id,
+                                target=retry_node_id,
+                                label="retry 1x",
+                                is_escalation=True,
+                            )
+                        )
+                        final_stage += 1
+
+            if persist:
+                self_optimizer.record_critic_run(run_id, critic_outcome)
+
         # Step 7: Confidence assessment & aggregate metrics
         confidence = evaluate_confidence(
             query=effective_query,
@@ -595,7 +797,7 @@ class OrchestrationRunner:
             baseline_source=baseline_source,
             cost_savings_pct=cost_savings_pct,
             latency_savings_pct=latency_savings_pct,
-            escalations_triggered=0,
+            escalations_triggered=1 if (critic_outcome and critic_outcome.revised_subtask_ran) else 0,
             stopping_reason=stopping_reason,
             execution_mode=exec_mode,
             live_calls_count=live_calls,
@@ -611,6 +813,7 @@ class OrchestrationRunner:
             worker_results=ordered_results,
             budget_events=budget_ctrl.events,
             loop_guard_events=loop_guard.events,
+            critic=critic_outcome,
             synthesis_model=synth_model,
             synthesis_tier=synth_tier,
             synthesis_cost_usd=round(synth_cost, 6),

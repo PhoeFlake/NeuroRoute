@@ -36,16 +36,83 @@ export function plainPresetTitle(preset: PresetItem): string {
   }
 }
 
+export function plainWorkerName(workerName: string): string {
+  switch (workerName) {
+    case 'document_retriever':
+      return 'Document lookup';
+    case 'calculator':
+      return 'Calculator';
+    case 'web_researcher':
+      return 'Web lookup';
+    case 'writer_reasoner':
+      return 'Writer & reasoning';
+    case 'specialist':
+      return 'Domain specialist';
+    case 'code_runner':
+      return 'Code runner';
+    default:
+      return workerName.replace(/_/g, ' ');
+  }
+}
+
+export function plainWorkerStatus(status: string): string {
+  switch (status) {
+    case 'completed':
+      return 'Done';
+    case 'failed':
+      return 'Failed';
+    case 'disabled':
+      return 'Not enabled';
+    case 'rejected':
+      return 'Blocked';
+    case 'skipped_budget':
+      return 'Skipped (limit reached)';
+    case 'skipped_loop':
+      return 'Skipped (duplicate)';
+    case 'skipped_dependency':
+      return 'Skipped (earlier step failed)';
+    default:
+      return status;
+  }
+}
+
+export function plainCriticTrigger(reason: string): string {
+  switch (reason) {
+    case 'risk_flag':
+      return 'high-risk topic';
+    case 'worker_failure':
+      return 'a step failed';
+    case 'output_disagreement':
+      return 'steps disagreed';
+    default:
+      return reason.replace(/_/g, ' ');
+  }
+}
+
 export function plainNodeLabel(node: DAGNode): string {
   if (node.is_escalation) {
     if (node.node_type === 'verifier') {
       return 'Second model double-check';
+    }
+    if (node.node_type === 'worker') {
+      const wn = String(node.metadata?.worker_name || '');
+      return `Retried: ${wn ? plainWorkerName(wn) : tierLabel(node.tier)}`;
     }
     return `Retried: ${tierLabel(node.tier)} model`;
   }
   switch (node.node_type) {
     case 'estimator':
       return 'Understand question';
+    case 'planner':
+      return 'Break into steps';
+    case 'worker': {
+      const wn = String(node.metadata?.worker_name || '');
+      return wn ? plainWorkerName(wn) : node.label;
+    }
+    case 'synthesizer':
+      return 'Combine findings';
+    case 'critic':
+      return 'Quality check';
     case 'rag':
       return 'Looked up in documents';
     case 'web':
@@ -66,7 +133,12 @@ export function plainNodeLabel(node: DAGNode): string {
 }
 
 export function finalUsedTier(response: InferenceResponse): string {
-  const llmNodes = response.nodes.filter((n) => n.node_type === 'llm');
+  const llmNodes = response.nodes.filter(
+    (n) =>
+      n.node_type === 'llm' ||
+      n.node_type === 'synthesizer' ||
+      (n.node_type === 'worker' && n.model_id)
+  );
   const last = llmNodes[llmNodes.length - 1];
   return tierLabel(last?.tier || response.complexity.estimated_tier);
 }

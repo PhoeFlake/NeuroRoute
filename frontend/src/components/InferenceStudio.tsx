@@ -16,8 +16,12 @@ import { api, streamInference } from '../api';
 import {
   buildAnswerSummaryLine,
   finalUsedTier,
+  formatCostPlain,
+  plainCriticTrigger,
   plainNodeLabel,
   plainPresetTitle,
+  plainWorkerName,
+  plainWorkerStatus,
   tierLabel,
 } from '../plainLanguage';
 import type {
@@ -94,6 +98,7 @@ export const InferenceStudio: React.FC<Props> = ({
   const [budget, setBudget] = useState<BudgetConfig>(DEFAULT_BUDGET);
   const [showOptions, setShowOptions] = useState(false);
   const [showHowItWorked, setShowHowItWorked] = useState(false);
+  const [showOrchAdvanced, setShowOrchAdvanced] = useState(false);
   const [forceEscalationDemo, setForceEscalationDemo] = useState(false);
 
   const [imageBase64, setImageBase64] = useState<string | null>(null);
@@ -133,6 +138,7 @@ export const InferenceStudio: React.FC<Props> = ({
     setResponse(null);
     setSelectedNode(null);
     setShowHowItWorked(false);
+    setShowOrchAdvanced(false);
     setNodes([]);
     setEdges([]);
 
@@ -383,6 +389,8 @@ export const InferenceStudio: React.FC<Props> = ({
                 {(
                   [
                     ['adaptive', 'Smart routing'],
+                    ['orchestrated_auto', 'Multi-step team (auto)'],
+                    ['orchestrated_forced', 'Multi-step team (always)'],
                     ['fixed_small', 'Always small model'],
                     ['fixed_large', 'Always large model'],
                   ] as const
@@ -816,6 +824,198 @@ export const InferenceStudio: React.FC<Props> = ({
                           ${selectedNode.cost_usd.toFixed(6)}
                         </div>
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {response.orchestration && (
+                  <div className="rounded-[5px] border border-[#3875F6]/70 bg-[#09090B] p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-display text-lg font-bold text-[#F4F4F0]">
+                        How the team handled this
+                      </h4>
+                      <span className="font-mono text-xs text-[#A1A1AA]">
+                        {response.orchestration.triggered
+                          ? response.orchestration.fell_back_to_adaptive
+                            ? 'Fell back to smart routing'
+                            : `${response.orchestration.worker_results.length} step${
+                                response.orchestration.worker_results.length === 1 ? '' : 's'
+                              }`
+                          : 'Went straight to smart routing'}
+                      </span>
+                    </div>
+
+                    {!response.orchestration.triggered ? (
+                      <p className="text-base text-[#D4D4D8]">
+                        This was a straightforward question, so NeuroRoute skipped multi-step
+                        planning and answered directly with no extra planning cost.
+                      </p>
+                    ) : response.orchestration.fell_back_to_adaptive ? (
+                      <div className="rounded-[4px] border border-[#FF5436] bg-[#FF5436]/10 p-3.5 text-sm text-[#F4F4F0]">
+                        Could not build a valid step-by-step plan, so NeuroRoute fell back to
+                        standard smart routing. The planning attempt cost (
+                        <span className="font-mono">
+                          {formatCostPlain(response.orchestration.planner?.cost_usd || 0)}
+                        </span>
+                        ) is included in the total above.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {response.orchestration.worker_results.map((wr, idx) => (
+                          <div
+                            key={`${wr.subtask_id}-${wr.attempt}-${idx}`}
+                            className={`rounded-[4px] border p-3.5 ${
+                              wr.success
+                                ? 'border-[#F4F4F0]/20 bg-[#111116]'
+                                : 'border-[#FF5436]/70 bg-[#FF5436]/10'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="font-sans text-sm font-semibold text-[#F4F4F0]">
+                                {idx + 1}. {plainWorkerName(wr.worker_name)}
+                                {wr.attempt > 1 ? ' (retried on stronger model)' : ''}
+                              </div>
+                              <div className="flex items-center gap-2 font-mono text-xs">
+                                <span
+                                  className={`rounded-[3px] px-2 py-0.5 ${
+                                    wr.success
+                                      ? 'bg-[#3875F6]/20 text-[#3875F6]'
+                                      : 'bg-[#FF5436]/20 text-[#FF5436]'
+                                  }`}
+                                >
+                                  {plainWorkerStatus(wr.status)}
+                                </span>
+                                <span className="text-[#8E8E9B]">
+                                  {Math.round(wr.latency_ms)} ms
+                                </span>
+                              </div>
+                            </div>
+                            <p className="mt-1.5 text-sm text-[#A1A1AA]">
+                              {wr.error
+                                ? wr.error
+                                : wr.output
+                                ? wr.output.slice(0, 220) + (wr.output.length > 220 ? '...' : '')
+                                : 'Completed.'}
+                            </p>
+                          </div>
+                        ))}
+
+                        {response.orchestration.critic?.triggered && (
+                          <div className="rounded-[4px] border border-[#FF5436]/60 bg-[#111116] p-3.5">
+                            <div className="font-sans text-sm font-semibold text-[#F4F4F0]">
+                              Quality check ran because of:{' '}
+                              {response.orchestration.critic.trigger_reasons
+                                .map(plainCriticTrigger)
+                                .join(', ')}
+                            </div>
+                            <p className="mt-1 text-sm text-[#D4D4D8]">
+                              {response.orchestration.critic.critique}
+                            </p>
+                            {response.orchestration.critic.revised_subtask_ran && (
+                              <p className="mt-1 font-mono text-xs text-[#3875F6]">
+                                Retried{' '}
+                                {plainWorkerName(
+                                  response.orchestration.critic.retry_worker_name || ''
+                                )}{' '}
+                                on the {tierLabel(response.orchestration.critic.retry_tier)} model
+                                {response.orchestration.critic.revision_helped === true
+                                  ? ' — revision improved the answer.'
+                                  : ' — revision did not change the outcome.'}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Collapsed Advanced: raw plan JSON & per-worker technical metrics */}
+                    <div className="border-t border-[#F4F4F0]/15 pt-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowOrchAdvanced((v) => !v)}
+                        className="flex items-center gap-2 font-sans text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F0]"
+                      >
+                        {showOrchAdvanced ? (
+                          <ChevronDown className="h-4 w-4 text-[#3875F6]" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 text-[#3875F6]" />
+                        )}
+                        <span>Advanced: raw plan &amp; worker metrics</span>
+                      </button>
+
+                      {showOrchAdvanced && (
+                        <div className="mt-4 space-y-4 font-mono text-xs text-[#D4D4D8]">
+                          {response.orchestration.planner && (
+                            <div className="rounded-[4px] border border-[#F4F4F0]/20 bg-[#111116] p-3">
+                              <div className="text-[#8E8E9B]">Planner</div>
+                              <div className="mt-1">
+                                model={response.orchestration.planner.planner_model} | tier=
+                                {response.orchestration.planner.planner_tier} | attempts=
+                                {response.orchestration.planner.attempts} | json_mode=
+                                {String(response.orchestration.planner.json_mode_used)} | cost=$
+                                {response.orchestration.planner.cost_usd.toFixed(6)} | latency=
+                                {response.orchestration.planner.latency_ms.toFixed(1)}ms
+                              </div>
+                            </div>
+                          )}
+
+                          {response.orchestration.worker_results.length > 0 && (
+                            <div className="overflow-x-auto rounded-[4px] border border-[#F4F4F0]/20 bg-[#111116] p-3">
+                              <div className="mb-2 text-[#8E8E9B]">Worker runs</div>
+                              <table className="w-full text-left">
+                                <thead className="text-[#8E8E9B]">
+                                  <tr>
+                                    <th className="pr-3 pb-1">ID</th>
+                                    <th className="pr-3 pb-1">Worker</th>
+                                    <th className="pr-3 pb-1">Tier</th>
+                                    <th className="pr-3 pb-1">Status</th>
+                                    <th className="pr-3 pb-1">Latency</th>
+                                    <th className="pb-1">Cost</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {response.orchestration.worker_results.map((wr, idx) => (
+                                    <tr key={`${wr.subtask_id}-${idx}`} className="border-t border-[#F4F4F0]/10">
+                                      <td className="py-1 pr-3">{wr.subtask_id}</td>
+                                      <td className="py-1 pr-3">{wr.worker_name}</td>
+                                      <td className="py-1 pr-3">{wr.tier}</td>
+                                      <td className="py-1 pr-3">{wr.status}</td>
+                                      <td className="py-1 pr-3">{wr.latency_ms.toFixed(1)}ms</td>
+                                      <td className="py-1">${wr.cost_usd.toFixed(6)}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+
+                          {(response.orchestration.budget_events.length > 0 ||
+                            response.orchestration.loop_guard_events.length > 0) && (
+                            <div className="rounded-[4px] border border-[#FF5436]/50 bg-[#111116] p-3">
+                              <div className="text-[#FF5436]">Guard events</div>
+                              {response.orchestration.budget_events.map((e, i) => (
+                                <div key={`b-${i}`} className="mt-1">
+                                  [budget] {e.subtask_id} ({e.worker_name}): {e.reason}
+                                </div>
+                              ))}
+                              {response.orchestration.loop_guard_events.map((e, i) => (
+                                <div key={`l-${i}`} className="mt-1">
+                                  [loop_guard] {e.subtask_id} ({e.worker_name}): {e.reason}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {response.orchestration.plan && (
+                            <div className="rounded-[4px] border border-[#F4F4F0]/20 bg-[#111116] p-3">
+                              <div className="mb-1 text-[#8E8E9B]">Raw plan JSON</div>
+                              <pre className="max-h-56 overflow-auto whitespace-pre-wrap text-[11px] text-[#A1A1AA]">
+                                {JSON.stringify(response.orchestration.plan, null, 2)}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

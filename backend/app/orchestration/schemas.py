@@ -130,6 +130,32 @@ class LoopGuardEvent(BaseModel):
     reason: str
 
 
+CriticVerdict = Literal["pass", "revise_subtask", "flag_unresolvable"]
+
+
+class CriticOutcome(BaseModel):
+    """Outcome of the conditional Stage 2 Critic check (and optional max-1 subtask retry)."""
+
+    triggered: bool = False
+    trigger_reasons: List[str] = Field(default_factory=list)
+    verdict: CriticVerdict = "pass"
+    target_subtask_id: Optional[str] = None
+    critique: str = ""
+    critic_model: Optional[str] = None
+    critic_tier: str = "medium"
+    cost_usd: float = 0.0
+    latency_ms: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    simulated: bool = False
+    revised_subtask_ran: bool = False
+    revision_helped: Optional[bool] = None
+    retry_worker_name: Optional[str] = None
+    retry_tier: Optional[str] = None
+    retry_cost_usd: float = 0.0
+    retry_latency_ms: float = 0.0
+
+
 class OrchestrationTrace(BaseModel):
     """Full structured delegation trace for an orchestrated (or bypassed) request."""
 
@@ -141,6 +167,7 @@ class OrchestrationTrace(BaseModel):
     worker_results: List[WorkerExecutionResult] = Field(default_factory=list)
     budget_events: List[BudgetEvent] = Field(default_factory=list)
     loop_guard_events: List[LoopGuardEvent] = Field(default_factory=list)
+    critic: Optional[CriticOutcome] = None
     synthesis_model: Optional[str] = None
     synthesis_tier: Optional[str] = None
     synthesis_cost_usd: float = 0.0

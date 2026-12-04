@@ -125,6 +125,27 @@ class SelfOptimizer:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS critic_runs (
+                    run_id TEXT PRIMARY KEY,
+                    timestamp TEXT NOT NULL,
+                    triggered INTEGER NOT NULL,
+                    trigger_reasons TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    target_subtask_id TEXT,
+                    revised_subtask_ran INTEGER NOT NULL,
+                    revision_helped INTEGER,
+                    critic_model TEXT,
+                    critic_tier TEXT NOT NULL,
+                    cost_usd REAL NOT NULL,
+                    latency_ms REAL NOT NULL,
+                    retry_cost_usd REAL NOT NULL,
+                    retry_latency_ms REAL NOT NULL,
+                    critique TEXT
+                )
+                """
+            )
             row = conn.execute("SELECT id FROM policy_state WHERE id = 1").fetchone()
             if not row:
                 now = datetime.now(timezone.utc).isoformat()
@@ -427,6 +448,7 @@ class SelfOptimizer:
             conn.execute("DELETE FROM inference_runs")
             conn.execute("DELETE FROM planner_runs")
             conn.execute("DELETE FROM worker_runs")
+            conn.execute("DELETE FROM critic_runs")
         self.adaptation_log.append(
             {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -594,8 +616,47 @@ class SelfOptimizer:
                 ),
             )
 
+    def record_critic_run(self, run_id: str, outcome: Any) -> None:
+        """Persist critic verdict and whether a revision helped (skipped when frozen)."""
+        if self.frozen:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        helped_int = (
+            None
+            if outcome.revision_helped is None
+            else (1 if outcome.revision_helped else 0)
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO critic_runs (
+                    run_id, timestamp, triggered, trigger_reasons, verdict,
+                    target_subtask_id, revised_subtask_ran, revision_helped,
+                    critic_model, critic_tier, cost_usd, latency_ms,
+                    retry_cost_usd, retry_latency_ms, critique
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    now,
+                    1 if outcome.triggered else 0,
+                    json.dumps(list(outcome.trigger_reasons)),
+                    outcome.verdict,
+                    outcome.target_subtask_id,
+                    1 if outcome.revised_subtask_ran else 0,
+                    helped_int,
+                    outcome.critic_model,
+                    outcome.critic_tier,
+                    round(float(outcome.cost_usd), 6),
+                    round(float(outcome.latency_ms), 2),
+                    round(float(outcome.retry_cost_usd), 6),
+                    round(float(outcome.retry_latency_ms), 2),
+                    outcome.critique,
+                ),
+            )
+
     def get_orchestration_telemetry(self, limit: int = 200) -> Dict[str, Any]:
-        """Return planner valid/repair/fallback rates and per-worker, per-tier success & cost."""
+        """Return planner valid/repair/fallback rates, critic verdict stats, and per-worker per-tier cost."""
         with self._connect() as conn:
             p_rows = conn.execute(
                 """
@@ -621,6 +682,16 @@ class SelfOptimizer:
                 ORDER BY worker_name ASC, tier ASC
                 """
             ).fetchall()
+            c_rows = conn.execute(
+                """
+                SELECT triggered, verdict, revised_subtask_ran, revision_helped,
+                       cost_usd, latency_ms, retry_cost_usd
+                FROM critic_runs
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
 
         p_total = len(p_rows)
         first_valid = sum(int(r["first_try_valid"]) for r in p_rows)
@@ -632,6 +703,19 @@ class SelfOptimizer:
         )
         p_avg_lat = (
             sum(float(r["latency_ms"]) for r in p_rows) / p_total if p_total else 0.0
+        )
+
+        c_total = len(c_rows)
+        c_pass = sum(1 for r in c_rows if r["verdict"] == "pass")
+        c_revise = sum(1 for r in c_rows if r["verdict"] == "revise_subtask")
+        c_flag = sum(1 for r in c_rows if r["verdict"] == "flag_unresolvable")
+        c_retried = [r for r in c_rows if int(r["revised_subtask_ran"]) == 1]
+        c_helped = sum(1 for r in c_retried if r["revision_helped"] == 1)
+        c_total_cost = sum(
+            float(r["cost_usd"]) + float(r["retry_cost_usd"]) for r in c_rows
+        )
+        c_avg_lat = (
+            sum(float(r["latency_ms"]) for r in c_rows) / c_total if c_total else 0.0
         )
 
         per_worker_tier: List[Dict[str, Any]] = []
@@ -662,6 +746,17 @@ class SelfOptimizer:
                 "fallback_rate": round(fell_back / p_total, 3) if p_total else 0.0,
                 "avg_cost_usd": round(p_avg_cost, 6),
                 "avg_latency_ms": round(p_avg_lat, 2),
+            },
+            "critic": {
+                "total_triggered": c_total,
+                "pass_count": c_pass,
+                "revise_count": c_revise,
+                "flag_count": c_flag,
+                "revisions_ran": len(c_retried),
+                "revisions_helped": c_helped,
+                "revision_helped_rate": round(c_helped / len(c_retried), 3) if c_retried else 0.0,
+                "total_cost_usd": round(c_total_cost, 6),
+                "avg_latency_ms": round(c_avg_lat, 2),
             },
             "per_worker_tier": per_worker_tier,
         }

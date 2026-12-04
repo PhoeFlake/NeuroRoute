@@ -1,4 +1,10 @@
-export type PipelineMode = 'adaptive' | 'fixed_small' | 'fixed_large';
+export type PipelineMode =
+  | 'adaptive'
+  | 'fixed_small'
+  | 'fixed_medium'
+  | 'fixed_large'
+  | 'orchestrated_auto'
+  | 'orchestrated_forced';
 export type NodeStatus = 'pending' | 'running' | 'completed' | 'skipped' | 'escalated' | 'failed';
 export type ExecutionMode = 'live_groq' | 'simulation' | 'mixed';
 
@@ -128,6 +134,90 @@ export interface ExecutionMetrics {
   fallback_notice?: string | null;
 }
 
+export interface OrchestrationWorkerResult {
+  subtask_id: string;
+  worker_name: string;
+  tier: string;
+  model_id?: string | null;
+  status: string;
+  success: boolean;
+  output: string;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_usd: number;
+  simulated: boolean;
+  error?: string | null;
+  tools_used: string[];
+  attempt: number;
+  wave: number;
+}
+
+export interface OrchestrationPlannerOutcome {
+  plan?: {
+    goal: string;
+    subtasks: Array<{
+      id: string;
+      worker: string;
+      instruction: string;
+      inputs: Record<string, unknown>;
+      depends_on: string[];
+    }>;
+    synthesis_instruction: string;
+  } | null;
+  planner_model: string;
+  planner_tier: string;
+  json_mode_used: boolean;
+  attempts: number;
+  first_try_valid: boolean;
+  repaired: boolean;
+  fell_back: boolean;
+  cost_usd: number;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  error_reason?: string | null;
+  workers_offered: string[];
+}
+
+export interface OrchestrationCriticOutcome {
+  triggered: boolean;
+  trigger_reasons: string[];
+  verdict: 'pass' | 'revise_subtask' | 'flag_unresolvable';
+  target_subtask_id?: string | null;
+  critique: string;
+  critic_model?: string | null;
+  critic_tier: string;
+  cost_usd: number;
+  latency_ms: number;
+  revised_subtask_ran: boolean;
+  revision_helped?: boolean | null;
+  retry_worker_name?: string | null;
+  retry_tier?: string | null;
+  retry_cost_usd: number;
+  retry_latency_ms: number;
+}
+
+export interface OrchestrationTrace {
+  triggered: boolean;
+  mode: string;
+  bypass_reason?: string | null;
+  planner?: OrchestrationPlannerOutcome | null;
+  plan?: OrchestrationPlannerOutcome['plan'];
+  worker_results: OrchestrationWorkerResult[];
+  budget_events: Array<{ subtask_id: string; worker_name: string; reason: string }>;
+  loop_guard_events: Array<{ subtask_id: string; worker_name: string; signature: string; reason: string }>;
+  critic?: OrchestrationCriticOutcome | null;
+  synthesis_model?: string | null;
+  synthesis_tier?: string | null;
+  synthesis_cost_usd: number;
+  synthesis_latency_ms: number;
+  total_orchestration_cost_usd: number;
+  total_orchestration_latency_ms: number;
+  failed_subtask_count: number;
+  fell_back_to_adaptive: boolean;
+}
+
 export interface InferenceResponse {
   run_id: string;
   timestamp: string;
@@ -144,6 +234,7 @@ export interface InferenceResponse {
   confidence: ConfidenceAssessment;
   verification: VerificationResult | null;
   metrics: ExecutionMetrics;
+  orchestration?: OrchestrationTrace | null;
 }
 
 export interface PresetItem {

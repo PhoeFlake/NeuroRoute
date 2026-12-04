@@ -59,7 +59,7 @@ def build_initial_dag(
     if profile.needs_audio:
         add_edge("audio_stt", "input_estimator", "transcript")
 
-    # Fair tool access: fixed_small and fixed_medium get the exact same Calculator tool (+ RAG for medium when triggered)
+    # Fair tool & web access: fixed_small and fixed_medium get the exact same Calculator and Web RAG when enabled
     if mode in ("fixed_small", "fixed_medium"):
         tier_key = "small" if mode == "fixed_small" else "medium"
         aux_nodes: List[DAGNode] = []
@@ -69,6 +69,16 @@ def build_initial_dag(
                     id="rag_retriever",
                     label="Hybrid Vector RAG",
                     node_type="rag",
+                    stage=est_stage + 1,
+                    lane=len(aux_nodes),
+                )
+            )
+        if profile.needs_web_search:
+            aux_nodes.append(
+                DAGNode(
+                    id="web_search",
+                    label="Online Web RAG",
+                    node_type="web",
                     stage=est_stage + 1,
                     lane=len(aux_nodes),
                 )
@@ -118,7 +128,7 @@ def build_initial_dag(
         add_edge(llm_id, "confidence_check")
         return nodes, edges
 
-    # Fair tool access: fixed_large gets always-on RAG + same Calculator tool + Large + Verifier
+    # Fair tool & web access: fixed_large gets always-on RAG + same Web RAG + same Calculator tool + Large + Verifier
     if mode == "fixed_large":
         aux_stage = est_stage + 1
         aux_nodes = [
@@ -130,6 +140,16 @@ def build_initial_dag(
                 lane=0,
             )
         ]
+        if profile.needs_web_search:
+            aux_nodes.append(
+                DAGNode(
+                    id="web_search",
+                    label="Online Web RAG",
+                    node_type="web",
+                    stage=aux_stage,
+                    lane=len(aux_nodes),
+                )
+            )
         if profile.needs_tool:
             aux_nodes.append(
                 DAGNode(
@@ -137,7 +157,7 @@ def build_initial_dag(
                     label=f"Tool: {profile.detected_tool or 'python_sandbox'}",
                     node_type="tool",
                     stage=aux_stage,
-                    lane=1,
+                    lane=len(aux_nodes),
                 )
             )
         for aux in aux_nodes:

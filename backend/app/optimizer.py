@@ -16,6 +16,13 @@ class SelfOptimizer:
 
     def __init__(self) -> None:
         self.db_path = settings.db_path
+        self.frozen: bool = False
+        self._init_db()
+        self._load_policy()
+
+    def use_isolated_db(self, db_path) -> None:
+        """Redirect optimizer storage to an isolated SQLite DB (used by eval harness)."""
+        self.db_path = db_path
         self._init_db()
         self._load_policy()
 
@@ -113,6 +120,8 @@ class SelfOptimizer:
             self.adaptation_log: List[Dict[str, Any]] = json.loads(row["adaptation_log"])
 
     def _save_policy(self) -> None:
+        if self.frozen:
+            return
         self.last_updated = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(
@@ -139,6 +148,8 @@ class SelfOptimizer:
             )
 
     def record_run(self, response: InferenceResponse) -> None:
+        if self.frozen:
+            return
         with self._connect() as conn:
             conn.execute(
                 """
@@ -221,6 +232,8 @@ class SelfOptimizer:
             self._save_policy()
 
     def record_feedback(self, run_id: str, helpful: bool, comment: Optional[str] = None) -> PolicyState:
+        if self.frozen:
+            return self.get_policy_state()
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT complexity_score, initial_tier, escalations FROM inference_runs WHERE run_id = ?",
@@ -267,7 +280,9 @@ class SelfOptimizer:
         return self.get_policy_state()
 
     def run_batch_optimization(self) -> PolicyState:
-        """Analyze recent telemetry window and rebalance thresholds for Pareto cost/quality."""
+        """Analyze recent telemetry window and rebalance thresholds."""
+        if self.frozen:
+            return self.get_policy_state()
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT escalations, confidence, initial_tier, helpful FROM inference_runs "

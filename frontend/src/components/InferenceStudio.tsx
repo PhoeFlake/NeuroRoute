@@ -629,7 +629,7 @@ export const InferenceStudio: React.FC<Props> = ({
               {renderFormattedText(response.answer)}
             </div>
 
-            {response.web_sources && response.web_sources.length > 0 && (
+            {response.web_sources && response.web_sources.length > 0 ? (
               <div className="mt-5 rounded-[5px] border border-[#3875F6]/70 bg-[#09090B] p-4">
                 <div className="font-mono text-xs text-[#3875F6]">Sources from the web</div>
                 <ul className="mt-2 space-y-1.5 text-sm">
@@ -648,6 +648,12 @@ export const InferenceStudio: React.FC<Props> = ({
                   ))}
                 </ul>
               </div>
+            ) : (
+              response.nodes.some((n) => n.id === 'web_search') && (
+                <p className="mt-4 text-sm text-[#A1A1AA]">
+                  Searched online, but no matching web sources were found.
+                </p>
+              )
             )}
 
             <div className="mt-6 border-t border-[#F4F4F0]/20 pt-5 text-base text-[#D4D4D8]">

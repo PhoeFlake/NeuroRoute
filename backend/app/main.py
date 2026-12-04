@@ -127,6 +127,11 @@ async def update_settings(payload: SettingsUpdateRequest) -> Dict:
     }
 
 
+@app.post("/api/settings/test")
+async def test_groq_connection(payload: SettingsUpdateRequest) -> Dict:
+    return await groq_client.test_connection(payload.groq_api_key)
+
+
 @app.post("/api/infer", response_model=InferenceResponse)
 async def infer(request: InferenceRequest) -> InferenceResponse:
     return await executor.execute(request)
@@ -174,8 +179,13 @@ async def submit_feedback(payload: FeedbackRequest) -> PolicyState:
 
 
 @app.get("/api/telemetry")
-async def get_telemetry(limit: int = 30) -> Dict:
+async def get_telemetry(limit: int = 25) -> Dict:
     return self_optimizer.get_telemetry_summary(limit=limit)
+
+
+@app.delete("/api/telemetry/history")
+async def clear_telemetry_history() -> Dict:
+    return self_optimizer.clear_history()
 
 
 @app.post("/api/policy/optimize", response_model=PolicyState)
@@ -262,3 +272,40 @@ async def get_benchmark_dataset() -> Dict:
 @app.post("/api/benchmark/run", response_model=BenchmarkSummary)
 async def trigger_benchmark(max_cases: int | None = None) -> BenchmarkSummary:
     return await run_benchmark_suite(max_cases=max_cases)
+
+
+@app.post("/api/benchmark/stream")
+async def stream_benchmark(max_cases: int | None = None) -> StreamingResponse:
+    """Stream per-question progress over SSE while running the 12-case comparison."""
+    queue: asyncio.Queue[Dict | None] = asyncio.Queue()
+
+    async def on_progress(evt: Dict) -> None:
+        await queue.put(evt)
+
+    async def runner() -> None:
+        try:
+            summary = await run_benchmark_suite(max_cases=max_cases, on_progress=on_progress)
+            await queue.put({"type": "completed", "summary": summary.model_dump()})
+        except Exception as exc:
+            await queue.put({"type": "error", "message": str(exc)})
+        finally:
+            await queue.put(None)
+
+    asyncio.create_task(runner())
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield f"data: {json.dumps(item)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

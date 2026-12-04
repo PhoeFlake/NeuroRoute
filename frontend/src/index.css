@@ -53,6 +53,24 @@
 }
 
 /* Hard-offset Neo-Brutalist Buttons */
+.brutal-btn-primary {
+  background-color: #3875F6;
+  color: #ffffff;
+  border: 1.5px solid #F4F4F0;
+  border-radius: 5px;
+  box-shadow: 4px 4px 0px #F4F4F0;
+  transition: transform 120ms ease, box-shadow 120ms ease, filter 120ms ease;
+}
+.brutal-btn-primary:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 5px 5px 0px #F4F4F0;
+  filter: brightness(1.08);
+}
+.brutal-btn-primary:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0px #F4F4F0;
+}
+
 .brutal-btn-blue {
   background-color: #111116;
   border: 1.5px solid #3875F6;

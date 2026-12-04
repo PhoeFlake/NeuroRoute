@@ -1,22 +1,48 @@
 import React, { useState } from 'react';
-import { Check, KeyRound, Server, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Loader2, X } from 'lucide-react';
 import { api } from '../api';
+import { tierLabel } from '../plainLanguage';
 import type { HealthResponse } from '../types';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   health: HealthResponse | null;
+  isTruthfullyLive: boolean;
   onUpdated: () => Promise<void>;
 }
 
-export const SettingsModal: React.FC<Props> = ({ open, onClose, health, onUpdated }) => {
+export const SettingsModal: React.FC<Props> = ({
+  open,
+  onClose,
+  health,
+  isTruthfullyLive,
+  onUpdated,
+}) => {
   const [apiKey, setApiKey] = useState('');
   const [forceSim, setForceSim] = useState(health?.force_simulation ?? false);
   const [saving, setSaving] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   if (!open) return null;
+
+  const handleTest = async () => {
+    setTesting(true);
+    setMsg(null);
+    try {
+      const res = await api.testConnection(apiKey);
+      setMsg({ ok: res.ok, text: res.message });
+    } catch {
+      setMsg({
+        ok: false,
+        text: 'Could not reach the local NeuroRoute server to test the key.',
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,14 +51,16 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, health, onUpdate
     try {
       const res = await api.updateSettings(apiKey, forceSim);
       await onUpdated();
-      setMsg(
-        res.execution_mode === 'live_groq'
-          ? `CONNECTED TO GROQ LPU (${res.verified_live_models_count} LIVE MODELS VERIFIED)`
-          : 'SWITCHED TO OFFLINE SIMULATION MODE'
-      );
+      setMsg({
+        ok: true,
+        text:
+          res.execution_mode === 'live_groq'
+            ? 'Saved. Connected to Groq for live answers.'
+            : 'Saved. Switched to Demo mode (simulated answers, no API cost).',
+      });
       setApiKey('');
-    } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'Failed to update settings');
+    } catch {
+      setMsg({ ok: false, text: 'Could not save connection settings.' });
     } finally {
       setSaving(false);
     }
@@ -40,114 +68,131 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, health, onUpdate
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-      <div className="brutal-card w-full max-w-2xl p-6">
-        <div className="flex items-center justify-between border-b-[1.5px] border-[#F4F4F0]/30 pb-3.5">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-[4px] bg-[#3875F6] text-white">
-              <KeyRound className="h-4 w-4" />
-            </span>
-            <h3 className="font-display text-lg font-black uppercase tracking-tight text-[#F4F4F0]">
-              GROQ LPU ENGINE &amp; MODEL FLEET
-            </h3>
-          </div>
+      <div className="brutal-card w-full max-w-xl p-6 sm:p-8">
+        <div className="flex items-center justify-between border-b border-[#F4F4F0]/25 pb-4">
+          <h3 className="font-display text-2xl font-black text-[#F4F4F0]">
+            Connection settings
+          </h3>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-[4px] border border-[#F4F4F0]/50 p-1 text-[#F4F4F0] hover:border-[#F4F4F0]"
+            aria-label="Close settings"
+            className="rounded-[4px] border border-[#F4F4F0]/50 p-1.5 text-[#F4F4F0] hover:border-[#F4F4F0]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="mt-4 space-y-3.5">
+        <p className="mt-4 text-base text-[#D4D4D8]">
+          Current status:{' '}
+          <strong className={isTruthfullyLive ? 'text-[#3875F6]' : 'text-[#FF5436]'}>
+            {isTruthfullyLive ? 'Live (Groq connected)' : 'Demo mode (no key)'}
+          </strong>
+        </p>
+
+        <form onSubmit={handleSave} className="mt-5 space-y-4">
           <div>
-            <label className="block font-mono text-[11px] uppercase tracking-wider text-[#A1A1AA]">
-              GROQ API KEY (gsk_...) — RUNTIME MEMORY ONLY
-            </label>
+            <label className="block font-mono text-xs text-[#A1A1AA]">Groq API key</label>
             <input
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder={
                 health?.has_groq_key
-                  ? 'API KEY CONFIGURED (PASTE NEW KEY TO REPLACE)'
-                  : 'gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+                  ? 'Key saved — paste a new key to replace it'
+                  : 'Paste your gsk_... key here'
               }
-              className="mt-1.5 w-full rounded-[4px] border-[1.5px] border-[#F4F4F0]/50 bg-[#09090B] px-3.5 py-2 font-mono text-xs text-[#F4F4F0] focus:border-[#3875F6] focus:outline-none"
+              className="mt-2 w-full rounded-[5px] border-[1.5px] border-[#F4F4F0]/50 bg-[#09090B] px-4 py-3 font-mono text-sm text-[#F4F4F0] focus:border-[#3875F6] focus:outline-none"
             />
           </div>
 
-          <label className="flex items-center gap-2 font-mono text-[11px] uppercase text-[#D4D4D8]">
+          <label className="flex items-center gap-3 text-base text-[#D4D4D8]">
             <input
               type="checkbox"
               checked={forceSim}
               onChange={(e) => setForceSim(e.target.checked)}
-              className="accent-[#FF5436]"
+              className="h-4 w-4 accent-[#FF5436]"
             />
-            FORCE OFFLINE SIMULATION MODE (ZERO API SPEND)
+            Use Demo mode (simulated answers, no API cost)
           </label>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span className="font-mono text-[11px] uppercase text-[#A1A1AA]">
-              ACTIVE MODE:{' '}
-              <strong
-                className={
-                  health?.execution_mode === 'live_groq' ? 'text-[#3875F6]' : 'text-[#FF5436]'
-                }
-              >
-                {health?.execution_mode === 'live_groq' ? 'LIVE GROQ LPU' : 'SIMULATION'}
-              </strong>
-            </span>
+          <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="submit"
               disabled={saving}
-              className="brutal-btn-blue bg-[#3875F6] px-4 py-2 font-mono text-xs font-bold uppercase tracking-wider text-white disabled:opacity-50"
+              className="brutal-btn-primary px-5 py-2.5 font-sans text-sm font-semibold disabled:opacity-50"
             >
-              {saving ? 'VERIFYING...' : 'SAVE & CONNECT'}
+              {saving ? 'Saving...' : 'Save connection'}
+            </button>
+
+            <button
+              type="button"
+              disabled={testing}
+              onClick={handleTest}
+              className="brutal-btn-white flex items-center gap-2 px-4 py-2.5 font-sans text-sm font-semibold text-[#F4F4F0] disabled:opacity-50"
+            >
+              {testing && <Loader2 className="h-4 w-4 animate-spin text-[#3875F6]" />}
+              <span>{testing ? 'Testing...' : 'Test connection'}</span>
             </button>
           </div>
+
           {msg && (
-            <div className="flex items-center gap-2 rounded-[4px] border-[1.5px] border-[#3875F6] bg-[#09090B] px-3 py-2 font-mono text-[11px] text-[#F4F4F0]">
-              <Check className="h-4 w-4 shrink-0 text-[#3875F6]" />
-              {msg}
+            <div
+              className={`flex items-center gap-2.5 rounded-[5px] border-[1.5px] bg-[#09090B] px-4 py-3 text-base text-[#F4F4F0] ${
+                msg.ok ? 'border-[#3875F6]' : 'border-[#FF5436]'
+              }`}
+            >
+              {msg.ok ? (
+                <Check className="h-4 w-4 shrink-0 text-[#3875F6]" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#FF5436]" />
+              )}
+              <span>{msg.text}</span>
             </div>
           )}
         </form>
 
         {health && (
-          <div className="mt-5 border-t-[1.5px] border-[#F4F4F0]/25 pt-4">
-            <div className="mb-2.5 flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#F4F4F0]">
-              <Server className="h-3.5 w-3.5 text-[#3875F6]" />
-              CONFIGURED MULTI-TIER GROQ FLEET ({health.models.length} MODELS)
-            </div>
-            <div className="max-h-52 overflow-y-auto rounded-[4px] border-[1.5px] border-[#F4F4F0]/40 bg-[#09090B]">
-              <table className="w-full text-left font-mono text-[11px]">
-                <thead className="border-b border-[#F4F4F0]/25 bg-[#111116] text-[10px] uppercase text-[#A1A1AA]">
-                  <tr>
-                    <th className="px-3 py-2">TIER</th>
-                    <th className="px-3 py-2">MODEL ID</th>
-                    <th className="px-3 py-2">THROUGHPUT</th>
-                    <th className="px-3 py-2">PRICING</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F4F4F0]/15 text-[#F4F4F0]">
-                  {health.models.map((m) => (
-                    <tr key={m.tier}>
-                      <td className="px-3 py-2 font-bold uppercase text-[#3875F6]">{m.tier}</td>
-                      <td className="px-3 py-2">{m.model_id}</td>
-                      <td className="px-3 py-2 text-[#A1A1AA]">
-                        {m.avg_tps ? `${m.avg_tps} TOK/S` : 'REAL-TIME'}
-                      </td>
-                      <td className="px-3 py-2 text-[#F4F4F0]">
-                        {m.audio_cost_per_hour
-                          ? `$${m.audio_cost_per_hour}/HR`
-                          : `$${m.input_cost_per_1m} / $${m.output_cost_per_1m}`}
-                      </td>
+          <div className="mt-6 border-t border-[#F4F4F0]/20 pt-4">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="flex items-center gap-2 font-sans text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F0]"
+            >
+              {showAdvanced ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
+              Advanced: View underlying models
+            </button>
+
+            {showAdvanced && (
+              <div className="mt-3 max-h-52 overflow-y-auto rounded-[5px] border border-[#F4F4F0]/30 bg-[#09090B]">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#F4F4F0]/20 bg-[#111116] font-mono text-[#A1A1AA]">
+                    <tr>
+                      <th className="px-3 py-2">Role</th>
+                      <th className="px-3 py-2">Model name</th>
+                      <th className="px-3 py-2">Price per 1M tokens</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#F4F4F0]/15 font-mono text-[#F4F4F0]">
+                    {health.models.map((m) => (
+                      <tr key={m.tier}>
+                        <td className="px-3 py-2 text-[#3875F6]">{tierLabel(m.tier)}</td>
+                        <td className="px-3 py-2">{m.model_id}</td>
+                        <td className="px-3 py-2">
+                          {m.audio_cost_per_hour
+                            ? `$${m.audio_cost_per_hour}/hr`
+                            : `$${m.input_cost_per_1m} in / $${m.output_cost_per_1m} out`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

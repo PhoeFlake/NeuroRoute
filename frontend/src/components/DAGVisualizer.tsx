@@ -5,7 +5,6 @@ import {
   Brain,
   Calculator,
   Check,
-  Cpu,
   Database,
   Eye,
   Gauge,
@@ -13,6 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
+import { plainEdgeLabel, plainNodeLabel } from '../plainLanguage';
 import type { DAGEdge, DAGNode } from '../types';
 
 interface Props {
@@ -23,12 +23,12 @@ interface Props {
   isStreaming: boolean;
 }
 
-const NODE_WIDTH = 212;
-const NODE_HEIGHT = 90;
-const STAGE_GAP_X = 266;
-const LANE_GAP_Y = 120;
-const PAD_X = 36;
-const PAD_Y = 42;
+const NODE_WIDTH = 216;
+const NODE_HEIGHT = 86;
+const STAGE_GAP_X = 270;
+const LANE_GAP_Y = 118;
+const PAD_X = 32;
+const PAD_Y = 38;
 
 function getBrutalNodeStyle(node: DAGNode) {
   if (node.is_escalation || node.status === 'escalated' || node.node_type === 'verifier') {
@@ -95,8 +95,8 @@ export const DAGVisualizer: React.FC<Props> = ({
       maxLanes = Math.max(maxLanes, count);
     }
 
-    const totalHeight = Math.max(254, maxLanes * LANE_GAP_Y + PAD_Y * 2);
-    const totalWidth = Math.max(760, (maxStage + 1) * STAGE_GAP_X + PAD_X * 2);
+    const totalHeight = Math.max(240, maxLanes * LANE_GAP_Y + PAD_Y * 2);
+    const totalWidth = Math.max(740, (maxStage + 1) * STAGE_GAP_X + PAD_X * 2);
 
     const positions = new Map<string, { x: number; y: number }>();
     const stageSeen = new Map<number, number>();
@@ -116,46 +116,21 @@ export const DAGVisualizer: React.FC<Props> = ({
     return { positions, totalWidth, totalHeight };
   }, [nodes]);
 
-  if (!nodes.length) {
-    return (
-      <div className="dag-grid-bg flex h-[250px] flex-col items-center justify-center rounded-[5px] border-[1.5px] border-dashed border-[#F4F4F0]/35 p-6 text-center">
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-[4px] border-[1.5px] border-[#3875F6] bg-[#111116] text-[#3875F6] shadow-[3px_3px_0px_#3875F6]">
-          <Cpu className="h-5 w-5" />
-        </div>
-        <div className="font-display text-sm font-black tracking-wide text-[#F4F4F0] uppercase">
-          COMPUTATIONAL GRAPH STANDBY
-        </div>
-        <p className="mt-1 max-w-md font-mono text-[11px] text-[#9A9AA6]">
-          Select a scenario or execute a prompt to synthesize a live multi-model / tool DAG with
-          confidence checks and real-time escalation.
-        </p>
-      </div>
-    );
-  }
+  if (!nodes.length) return null;
 
   return (
     <div className="dag-grid-bg overflow-x-auto rounded-[5px] border-[1.5px] border-[#F4F4F0]/40">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F4F4F0]/25 bg-[#0C0C10] px-4 py-2">
-        <div className="flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-wider">
-          <span
-            className={`h-2.5 w-2.5 ${
-              isStreaming ? 'animate-pulse bg-[#3875F6]' : 'bg-[#F4F4F0]'
-            }`}
-          />
-          <span className="font-bold text-[#F4F4F0]">LIVE EXECUTION GRAPH</span>
-          <span className="rounded-[3px] border border-[#F4F4F0]/40 px-1.5 py-0.5 text-[10px] text-[#A1A1AA]">
-            {nodes.length} NODES · {edges.length} EDGES
-          </span>
-        </div>
-        <div className="flex items-center gap-4 font-mono text-[10px] tracking-wider text-[#A1A1AA] uppercase">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F4F4F0]/25 bg-[#0C0C10] px-4 py-2.5 font-mono text-xs text-[#A1A1AA]">
+        <span>Click any step below to inspect its technical details.</span>
+        <div className="flex items-center gap-4">
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 bg-[#3875F6]" /> AI / MODEL
+            <span className="h-2 w-2 bg-[#3875F6]" /> Model
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 bg-[#F4F4F0]" /> RAG / TOOL
+            <span className="h-2 w-2 bg-[#F4F4F0]" /> Lookup or tool
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-2 bg-[#FF5436]" /> ESCALATION / VERIFIER
+            <span className="h-2 w-2 bg-[#FF5436]" /> Retry or double-check
           </span>
         </div>
       </div>
@@ -164,7 +139,6 @@ export const DAGVisualizer: React.FC<Props> = ({
         className="relative"
         style={{ width: layout.totalWidth, height: layout.totalHeight, minWidth: '100%' }}
       >
-        {/* SVG Edges Layer */}
         <svg
           className="pointer-events-none absolute inset-0"
           width={layout.totalWidth}
@@ -205,6 +179,7 @@ export const DAGVisualizer: React.FC<Props> = ({
             const d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
             const labelX = midX;
             const labelY = (y1 + y2) / 2 - 9;
+            const niceLabel = plainEdgeLabel(edge.label);
 
             return (
               <g key={edge.id}>
@@ -212,7 +187,7 @@ export const DAGVisualizer: React.FC<Props> = ({
                   d={d}
                   fill="none"
                   stroke={edge.is_escalation ? '#FF5436' : '#F4F4F0'}
-                  strokeWidth={edge.is_escalation ? 2.5 : 1.8}
+                  strokeWidth={edge.is_escalation ? 2.4 : 1.7}
                   strokeOpacity={edge.is_escalation ? 1 : 0.72}
                   className={
                     edge.is_escalation
@@ -225,15 +200,15 @@ export const DAGVisualizer: React.FC<Props> = ({
                     edge.is_escalation ? 'url(#arrow-brutal-esc)' : 'url(#arrow-brutal-normal)'
                   }
                 />
-                {edge.label && (
+                {niceLabel && (
                   <text
                     x={labelX}
                     y={labelY}
                     textAnchor="middle"
-                    className="font-mono text-[9.5px] uppercase"
+                    className="font-mono text-[10px]"
                     fill={edge.is_escalation ? '#FF5436' : '#A1A1AA'}
                   >
-                    {edge.label}
+                    {niceLabel}
                   </text>
                 )}
               </g>
@@ -241,7 +216,6 @@ export const DAGVisualizer: React.FC<Props> = ({
           })}
         </svg>
 
-        {/* Neo-Brutalist Interactive Nodes Layer */}
         {nodes.map((node) => {
           const pos = layout.positions.get(node.id);
           if (!pos) return null;
@@ -272,8 +246,8 @@ export const DAGVisualizer: React.FC<Props> = ({
               <div className="flex items-start justify-between gap-1.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <NodeIcon type={node.node_type} className={`shrink-0 ${style.accentText}`} />
-                  <span className="truncate font-display text-xs font-extrabold uppercase tracking-tight text-[#F4F4F0]">
-                    {node.label}
+                  <span className="truncate font-sans text-xs font-bold text-[#F4F4F0]">
+                    {plainNodeLabel(node)}
                   </span>
                 </div>
                 <span className="shrink-0">
@@ -288,19 +262,17 @@ export const DAGVisualizer: React.FC<Props> = ({
               </div>
 
               <div className="truncate font-mono text-[10px] text-[#9A9AA6]">
-                {node.model_id || (node.is_escalation ? 'LIVE ESCALATION' : node.node_type.toUpperCase())}
+                {node.model_id || 'Local check'}
               </div>
 
-              <div className="flex items-center justify-between gap-1 font-mono text-[10px] font-semibold">
-                <span className={`rounded-[3px] px-1.5 py-0.5 uppercase ${style.tagBg}`}>
+              <div className="flex items-center justify-between gap-1 font-mono text-[10.5px] font-semibold">
+                <span className={`rounded-[3px] px-1.5 py-0.5 ${style.tagBg}`}>
                   {node.latency_ms > 0 ? `${node.latency_ms.toFixed(0)} ms` : node.status}
                 </span>
                 <span className="text-[#D4D4D8]">
                   {node.prompt_tokens + node.completion_tokens > 0
-                    ? `${node.prompt_tokens + node.completion_tokens} TOK`
-                    : node.cost_usd > 0
-                    ? `$${node.cost_usd.toFixed(5)}`
-                    : 'CPU'}
+                    ? `${node.prompt_tokens + node.completion_tokens} tokens`
+                    : 'Local'}
                 </span>
               </div>
             </button>

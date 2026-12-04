@@ -56,6 +56,60 @@ class GroqInferenceClient:
         except Exception:
             return [spec.model_id for spec in settings.models.values()]
 
+    async def test_connection(self, override_api_key: str = "") -> Dict[str, Any]:
+        key = override_api_key.strip() or settings.groq_api_key.strip()
+        if not key:
+            return {
+                "ok": False,
+                "latency_ms": 0.0,
+                "model_count": 0,
+                "message": "No API key entered. Paste your Groq key first.",
+            }
+        t0 = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(
+                    f"{settings.groq_base_url}/models",
+                    headers={"Authorization": f"Bearer {key}"},
+                )
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                if resp.status_code == 401:
+                    return {
+                        "ok": False,
+                        "latency_ms": latency_ms,
+                        "model_count": 0,
+                        "message": "Groq rejected this API key. Check that you copied the full key.",
+                    }
+                if resp.status_code == 429:
+                    return {
+                        "ok": False,
+                        "latency_ms": latency_ms,
+                        "model_count": 0,
+                        "message": "Groq rate limit reached right now. Wait a moment and try again.",
+                    }
+                resp.raise_for_status()
+                models = resp.json().get("data", [])
+                return {
+                    "ok": True,
+                    "latency_ms": latency_ms,
+                    "model_count": len(models),
+                    "message": f"Connection works ({latency_ms:.0f} ms). Groq is ready to answer live.",
+                }
+        except httpx.TimeoutException:
+            return {
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "model_count": 0,
+                "message": "Groq did not respond in time. Check your internet connection.",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "model_count": 0,
+                "message": f"Could not connect to Groq: {str(exc)[:100]}",
+            }
+
     def _resolve_model_candidates(self, tier: str) -> List[str]:
         spec = settings.models[tier]
         candidates = [spec.model_id] + [

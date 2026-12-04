@@ -2,20 +2,24 @@ import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   AudioLines,
-  Calculator,
-  Database,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Image as ImageIcon,
+  Loader2,
   Mic,
   MicOff,
-  Play,
-  ShieldCheck,
   SlidersHorizontal,
-  ThumbsDown,
-  ThumbsUp,
   X,
-  Zap,
 } from 'lucide-react';
 import { api, streamInference } from '../api';
+import {
+  buildAnswerSummaryLine,
+  finalUsedTier,
+  plainNodeLabel,
+  plainPresetTitle,
+  tierLabel,
+} from '../plainLanguage';
 import type {
   BudgetConfig,
   ComplexityProfile,
@@ -31,7 +35,7 @@ import { DAGVisualizer } from './DAGVisualizer';
 interface Props {
   presets: PresetItem[];
   onPolicyUpdated: (policy: PolicyState) => void;
-  onRunCompleted: () => void;
+  onRunCompleted: (mode: 'live_groq' | 'simulation') => void;
 }
 
 const DEFAULT_BUDGET: BudgetConfig = {
@@ -44,17 +48,50 @@ const DEFAULT_BUDGET: BudgetConfig = {
   allow_tools: true,
 };
 
+function renderFormattedText(text: string): React.ReactNode {
+  return text.split('\n').map((line, lineIdx) => {
+    const cleaned = line.replace(/^###\s+/, '');
+    const isHeading = line.startsWith('### ');
+    const segments = cleaned.split(/(\*\*[^*]+\*\*)/g);
+    const rendered = segments.map((seg, i) => {
+      if (seg.startsWith('**') && seg.endsWith('**')) {
+        return (
+          <strong key={i} className="font-semibold text-white">
+            {seg.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={i}>{seg}</React.Fragment>;
+    });
+
+    if (isHeading) {
+      return (
+        <div key={lineIdx} className="mt-3 mb-1 font-display text-lg font-bold text-[#F4F4F0]">
+          {rendered}
+        </div>
+      );
+    }
+    if (!cleaned.trim()) {
+      return <div key={lineIdx} className="h-3" />;
+    }
+    return (
+      <p key={lineIdx} className="leading-relaxed text-[#F4F4F0]">
+        {rendered}
+      </p>
+    );
+  });
+}
+
 export const InferenceStudio: React.FC<Props> = ({
   presets,
   onPolicyUpdated,
   onRunCompleted,
 }) => {
-  const [query, setQuery] = useState(
-    'According to our Enterprise Cloud SLA policy, what service credit applies when Tier-1 monthly uptime drops to 98.2% on a $48,000 invoice?'
-  );
+  const [query, setQuery] = useState('');
   const [mode, setMode] = useState<PipelineMode>('adaptive');
   const [budget, setBudget] = useState<BudgetConfig>(DEFAULT_BUDGET);
-  const [showBudget, setShowBudget] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
+  const [showHowItWorked, setShowHowItWorked] = useState(false);
   const [forceEscalationDemo, setForceEscalationDemo] = useState(false);
 
   const [imageBase64, setImageBase64] = useState<string | null>(null);
@@ -72,9 +109,9 @@ export const InferenceStudio: React.FC<Props> = ({
   const [complexity, setComplexity] = useState<ComplexityProfile | null>(null);
   const [response, setResponse] = useState<InferenceResponse | null>(null);
   const [selectedNode, setSelectedNode] = useState<DAGNode | null>(null);
-  const [escalationBanner, setEscalationBanner] = useState<string | null>(null);
+  const [retriedDuringStream, setRetriedDuringStream] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [feedbackSent, setFeedbackSent] = useState<'up' | 'down' | null>(null);
+  const [feedbackSent, setFeedbackSent] = useState<'yes' | 'no' | null>(null);
 
   const imageInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
@@ -89,17 +126,18 @@ export const InferenceStudio: React.FC<Props> = ({
 
     setIsStreaming(true);
     setErrorMsg(null);
-    setEscalationBanner(null);
+    setRetriedDuringStream(false);
     setFeedbackSent(null);
     setResponse(null);
     setSelectedNode(null);
+    setShowHowItWorked(false);
     setNodes([]);
     setEdges([]);
 
     try {
       const result = await streamInference(
         {
-          query: activeQuery || 'Transcribe and answer this audio query',
+          query: activeQuery || 'Answer this voice question',
           mode: overrideMode ?? mode,
           budget,
           image_base64: imageBase64,
@@ -120,7 +158,7 @@ export const InferenceStudio: React.FC<Props> = ({
           } else if (evt.type === 'dag_escalated') {
             setNodes(evt.nodes as DAGNode[]);
             setEdges(evt.edges as DAGEdge[]);
-            setEscalationBanner(String(evt.reason || 'Automatic live escalation triggered!'));
+            setRetriedDuringStream(true);
           } else if (evt.type === 'completed' && evt.response) {
             const full = evt.response as InferenceResponse;
             setResponse(full);
@@ -128,16 +166,16 @@ export const InferenceStudio: React.FC<Props> = ({
             setEdges(full.edges);
             setComplexity(full.complexity);
           } else if (evt.type === 'error') {
-            setErrorMsg(String(evt.message || 'Execution error'));
+            setErrorMsg('Something went wrong while answering your question. Please try again.');
           }
         }
       );
       if (result) {
         setResponse(result);
-        onRunCompleted();
+        onRunCompleted(result.metrics.execution_mode);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Request failed');
+      setErrorMsg(err instanceof Error ? err.message : 'Request failed.');
     } finally {
       setIsStreaming(false);
     }
@@ -182,7 +220,7 @@ export const InferenceStudio: React.FC<Props> = ({
       };
       recorder.onstop = () => {
         const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        setAudioFilename('mic-recording.webm');
+        setAudioFilename('voice-note.webm');
         const reader = new FileReader();
         reader.onload = () => setAudioBase64(String(reader.result || ''));
         reader.readAsDataURL(blob);
@@ -192,7 +230,7 @@ export const InferenceStudio: React.FC<Props> = ({
       mediaRecorderRef.current = recorder;
       setIsRecording(true);
     } catch {
-      setErrorMsg('Microphone permission unavailable; upload an audio file instead.');
+      setErrorMsg('Microphone permission is unavailable. You can upload an audio file under Options.');
     }
   };
 
@@ -200,96 +238,74 @@ export const InferenceStudio: React.FC<Props> = ({
     if (!response) return;
     try {
       const policy = await api.submitFeedback(response.run_id, helpful);
-      setFeedbackSent(helpful ? 'up' : 'down');
+      setFeedbackSent(helpful ? 'yes' : 'no');
       onPolicyUpdated(policy);
     } catch {
       // ignore
     }
   };
 
-  const activeComplexity = response?.complexity || complexity;
+  const hasRetried =
+    retriedDuringStream || Boolean(response && response.metrics.escalations_triggered > 0);
+  const understandDone = Boolean(complexity || response);
+  const answerRunning =
+    isStreaming && nodes.some((n) => n.node_type === 'llm' && n.status === 'running');
+  const answerDone = Boolean(
+    response || nodes.some((n) => n.node_type === 'llm' && n.status === 'completed')
+  );
+  const checkRunning =
+    isStreaming &&
+    nodes.some(
+      (n) => (n.node_type === 'confidence' || n.node_type === 'verifier') && n.status === 'running'
+    );
+  const checkDone = Boolean(response);
+
+  const understandNote = response
+    ? [
+        `Picked the ${tierLabel(response.complexity.estimated_tier)} model`,
+        response.rag_chunks.length > 0 ? 'looked up in your documents' : null,
+        response.tool_results.length > 0 ? 'used Calculator' : null,
+      ]
+        .filter(Boolean)
+        .join(', ') + '.'
+    : complexity
+    ? `Picked the ${tierLabel(complexity.estimated_tier)} model.`
+    : 'Reads your question and picks the lightest model needed.';
+
+  const answerNote = response
+    ? `Answered with the ${finalUsedTier(response)} model.`
+    : answerRunning
+    ? 'Writing the answer...'
+    : 'Generates the answer using any needed documents or Calculator.';
+
+  const checkNote = response
+    ? hasRetried
+      ? 'Retried with a stronger model because the first answer looked unsure.'
+      : response.verification
+      ? 'Checked by a second model that double-checks high-risk answers.'
+      : 'First answer looked sure, so no extra model was needed.'
+    : checkRunning
+    ? 'Checking whether the answer looks sure...'
+    : 'Checks how sure the system is and retries if needed.';
 
   return (
-    <div className="space-y-7">
-      {/* SECTION 01: MULTIMODAL PROMPT & SCENARIO ROUTER (Signature White Left-Rail Card) */}
-      <div className="brutal-card flex overflow-hidden">
-        <div className="hidden sm:flex w-16 shrink-0 flex-col items-center bg-[#F4F4F0] pt-6 font-display text-2xl font-black text-[#09090B]">
-          01
-        </div>
-        <div className="flex-1 p-5 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl font-black tracking-tight text-[#F4F4F0] uppercase">
-                INPUT &amp; ROUTING COMPOSER
-              </h2>
-              <p className="mt-0.5 font-mono text-[11px] text-[#9A9AA6]">
-                Trigger a preset scenario or submit any text, image, or voice query.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ['adaptive', 'ADAPTIVE DAG'],
-                  ['fixed_small', 'FIXED 8B'],
-                  ['fixed_large', 'FIXED 120B'],
-                ] as const
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setMode(val)}
-                  className={`rounded-[4px] border-[1.5px] px-2.5 py-1 font-mono text-[10px] font-bold tracking-wider uppercase transition ${
-                    mode === val
-                      ? 'border-[#3875F6] bg-[#3875F6] text-white'
-                      : 'border-[#F4F4F0]/50 bg-[#09090B] text-[#D4D4D8] hover:border-[#F4F4F0]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+    <div className="space-y-10">
+      {/* Top Explainer Strip */}
+      <section className="brutal-card-blue p-6">
+        <p className="text-base leading-relaxed text-[#F4F4F0]">
+          You ask a question. NeuroRoute picks the cheapest model that can answer it well. If the
+          answer looks unsure, it retries with a stronger model.
+        </p>
+        <p className="mt-2.5 text-base text-[#A1A1AA]">
+          Type a question below or click an example to see how NeuroRoute answers it.
+        </p>
+      </section>
 
-          {/* Preset Scenarios Grid */}
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-            {presets.map((p, idx) => {
-              const accentClass =
-                p.id === 'preset-escalate' || p.id === 'preset-highrisk'
-                  ? 'border-[#FF5436] hover:shadow-[3px_3px_0px_#FF5436]'
-                  : idx === 1 || idx === 2
-                  ? 'border-[#3875F6] hover:shadow-[3px_3px_0px_#3875F6]'
-                  : 'border-[#F4F4F0]/75 hover:shadow-[3px_3px_0px_#F4F4F0]';
-              const tagClass =
-                p.id === 'preset-escalate' || p.id === 'preset-highrisk'
-                  ? 'bg-[#FF5436] text-white'
-                  : idx === 1 || idx === 2
-                  ? 'bg-[#3875F6] text-white'
-                  : 'bg-[#F4F4F0] text-[#09090B]';
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  disabled={isStreaming}
-                  onClick={() => handlePresetClick(p)}
-                  className={`flex flex-col justify-between rounded-[5px] border-[1.5px] bg-[#0B0B0F] p-2.5 text-left transition hover:-translate-x-0.5 hover:-translate-y-0.5 disabled:opacity-50 ${accentClass}`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-display text-xs font-extrabold uppercase text-[#F4F4F0]">
-                      {p.title}
-                    </span>
-                    <Play className="h-3 w-3 shrink-0 text-[#A1A1AA]" />
-                  </div>
-                  <span
-                    className={`mt-2 inline-block self-start rounded-[3px] px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${tagClass}`}
-                  >
-                    {p.badge}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+      {/* Main Ask Card */}
+      <section className="brutal-card p-6 sm:p-8">
+        <h1 className="font-display text-3xl font-black text-[#F4F4F0]">Ask</h1>
 
-          {/* Prompt Textarea */}
+        <div className="mt-5">
           <textarea
             rows={3}
             value={query}
@@ -297,115 +313,179 @@ export const InferenceStudio: React.FC<Props> = ({
               setQuery(e.target.value);
               setForceEscalationDemo(false);
             }}
-            placeholder="Enter prompt (general QA, internal SLA/financial RAG, math calculation, high-risk clinical triage, or attach image/audio)..."
-            className="mt-4 w-full resize-none rounded-[5px] border-[1.5px] border-[#F4F4F0]/60 bg-[#09090B] px-3.5 py-2.5 text-sm text-[#F4F4F0] placeholder-[#71717A] focus:border-[#3875F6] focus:outline-none"
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                runInference();
+              }
+            }}
+            placeholder="Ask any question..."
+            className="w-full resize-none rounded-[5px] border-[1.5px] border-[#F4F4F0]/70 bg-[#09090B] px-4 py-3.5 text-base text-[#F4F4F0] placeholder-[#71717A] focus:border-[#3875F6] focus:outline-none"
           />
+        </div>
 
-          {/* Attachments & Execute Bar */}
-          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={imageInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => handleImageFile(e.target.files?.[0])}
-              />
-              <input
-                ref={audioInputRef}
-                type="file"
-                accept="audio/*"
-                className="hidden"
-                onChange={(e) => handleAudioFile(e.target.files?.[0])}
-              />
+        <div className="mt-4">
+          <div className="mb-2 font-mono text-xs text-[#A1A1AA]">Try an example</div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {presets.slice(0, 5).map((preset) => (
               <button
+                key={preset.id}
                 type="button"
-                onClick={() => imageInputRef.current?.click()}
-                className="brutal-btn-white flex items-center gap-1.5 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold uppercase text-[#F4F4F0]"
+                disabled={isStreaming}
+                onClick={() => handlePresetClick(preset)}
+                className="rounded-[4px] border-[1.5px] border-[#F4F4F0]/50 bg-[#09090B] px-3.5 py-1.5 font-sans text-sm font-medium text-[#F4F4F0] transition hover:border-[#3875F6] hover:text-[#3875F6] disabled:opacity-50"
               >
-                <ImageIcon className="h-3.5 w-3.5 text-[#3875F6]" />
-                IMAGE
+                {plainPresetTitle(preset)}
               </button>
-              <button
-                type="button"
-                onClick={() => audioInputRef.current?.click()}
-                className="brutal-btn-white flex items-center gap-1.5 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold uppercase text-[#F4F4F0]"
-              >
-                <AudioLines className="h-3.5 w-3.5 text-[#3875F6]" />
-                AUDIO
-              </button>
-              <button
-                type="button"
-                onClick={toggleRecording}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold uppercase ${
-                  isRecording
-                    ? 'brutal-btn-orange text-[#FF5436]'
-                    : 'brutal-btn-white text-[#F4F4F0]'
-                }`}
-              >
-                {isRecording ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-                {isRecording ? 'STOP MIC' : 'VOICE'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBudget((s) => !s)}
-                className={`flex items-center gap-1.5 rounded-[5px] border-[1.5px] px-2.5 py-1.5 font-mono text-[10.5px] font-semibold uppercase ${
-                  showBudget
-                    ? 'border-[#3875F6] bg-[#3875F6] text-white'
-                    : 'border-[#F4F4F0]/60 bg-[#09090B] text-[#D4D4D8] hover:border-[#F4F4F0]'
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                BUDGET / SLA
-              </button>
+            ))}
+          </div>
+        </div>
 
-              {imageName && (
-                <span className="flex items-center gap-1 rounded-[3px] bg-[#3875F6] px-2 py-1 font-mono text-[10px] font-bold text-white">
-                  IMG: {imageName.slice(0, 16)}
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => setShowOptions((v) => !v)}
+            className="flex items-center gap-2 font-sans text-sm font-medium text-[#A1A1AA] hover:text-[#F4F4F0]"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            <span>Options</span>
+            {showOptions ? (
+              <ChevronDown className="h-4 w-4" />
+            ) : (
+              <ChevronRight className="h-4 w-4" />
+            )}
+            {(imageName || audioFilename || mode !== 'adaptive') && (
+              <span className="rounded-[3px] bg-[#3875F6] px-2 py-0.5 font-mono text-xs text-white">
+                Active
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={isStreaming || (!query.trim() && !audioBase64)}
+            onClick={() => runInference()}
+            className="brutal-btn-primary px-8 py-3 font-sans text-base font-bold disabled:opacity-50"
+          >
+            {isStreaming ? 'Working...' : 'Ask'}
+          </button>
+        </div>
+
+        {showOptions && (
+          <div className="mt-6 space-y-6 border-t border-[#F4F4F0]/20 pt-6">
+            <div>
+              <div className="mb-2.5 font-mono text-xs text-[#A1A1AA]">Routing mode</div>
+              <div className="flex flex-wrap gap-2.5">
+                {(
+                  [
+                    ['adaptive', 'Smart routing'],
+                    ['fixed_small', 'Always small model'],
+                    ['fixed_large', 'Always large model'],
+                  ] as const
+                ).map(([val, label]) => (
                   <button
+                    key={val}
                     type="button"
-                    onClick={() => {
-                      setImageBase64(null);
-                      setImageName(null);
-                    }}
+                    onClick={() => setMode(val)}
+                    className={`rounded-[4px] border-[1.5px] px-3.5 py-2 font-sans text-sm font-medium transition ${
+                      mode === val
+                        ? 'border-[#3875F6] bg-[#3875F6] text-white'
+                        : 'border-[#F4F4F0]/50 bg-[#09090B] text-[#F4F4F0] hover:border-[#F4F4F0]'
+                    }`}
                   >
-                    <X className="h-3 w-3" />
+                    {label}
                   </button>
-                </span>
-              )}
-              {audioFilename && (
-                <span className="flex items-center gap-1 rounded-[3px] bg-[#3875F6] px-2 py-1 font-mono text-[10px] font-bold text-white">
-                  AUD: {audioFilename.slice(0, 16)}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAudioBase64(null);
-                      setAudioFilename(null);
-                    }}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              )}
+                ))}
+              </div>
             </div>
 
-            <button
-              type="button"
-              disabled={isStreaming}
-              onClick={() => runInference()}
-              className="brutal-btn-blue flex items-center gap-2 bg-[#3875F6] px-5 py-2 font-mono text-xs font-bold tracking-widest text-white uppercase disabled:opacity-50"
-            >
-              <Zap className="h-3.5 w-3.5" />
-              {isStreaming ? 'EXECUTING DAG...' : 'ROUTE & EXECUTE'}
-            </button>
-          </div>
+            <div>
+              <div className="mb-2.5 font-mono text-xs text-[#A1A1AA]">
+                Add an image or voice recording
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handleImageFile(e.target.files?.[0])}
+                />
+                <input
+                  ref={audioInputRef}
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => handleAudioFile(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  className="brutal-btn-white flex items-center gap-2 px-3.5 py-2 font-sans text-sm font-medium text-[#F4F4F0]"
+                >
+                  <ImageIcon className="h-4 w-4 text-[#3875F6]" />
+                  Attach image
+                </button>
+                <button
+                  type="button"
+                  onClick={() => audioInputRef.current?.click()}
+                  className="brutal-btn-white flex items-center gap-2 px-3.5 py-2 font-sans text-sm font-medium text-[#F4F4F0]"
+                >
+                  <AudioLines className="h-4 w-4 text-[#3875F6]" />
+                  Upload audio
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleRecording}
+                  className={`flex items-center gap-2 px-3.5 py-2 font-sans text-sm font-medium ${
+                    isRecording
+                      ? 'brutal-btn-orange text-[#FF5436]'
+                      : 'brutal-btn-white text-[#F4F4F0]'
+                  }`}
+                >
+                  {isRecording ? (
+                    <MicOff className="h-4 w-4" />
+                  ) : (
+                    <Mic className="h-4 w-4 text-[#3875F6]" />
+                  )}
+                  {isRecording ? 'Stop recording' : 'Record voice'}
+                </button>
 
-          {showBudget && (
-            <div className="mt-4 grid grid-cols-1 gap-4 rounded-[5px] border-[1.5px] border-[#3875F6] bg-[#09090B] p-4 sm:grid-cols-2 lg:grid-cols-4">
+                {imageName && (
+                  <span className="flex items-center gap-1.5 rounded-[4px] bg-[#3875F6] px-2.5 py-1 font-mono text-xs text-white">
+                    Image: {imageName.slice(0, 20)}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImageBase64(null);
+                        setImageName(null);
+                      }}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                )}
+                {audioFilename && (
+                  <span className="flex items-center gap-1.5 rounded-[4px] bg-[#3875F6] px-2.5 py-1 font-mono text-xs text-white">
+                    Audio: {audioFilename.slice(0, 20)}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAudioBase64(null);
+                        setAudioFilename(null);
+                      }}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
               <div>
-                <label className="flex justify-between font-mono text-[10.5px] uppercase text-[#A1A1AA]">
-                  <span>CONFIDENCE GUARD</span>
-                  <span className="font-bold text-[#3875F6]">
+                <label className="flex justify-between text-sm text-[#A1A1AA]">
+                  <span>Minimum certainty</span>
+                  <span className="font-mono text-[#F4F4F0]">
                     {(budget.confidence_threshold * 100).toFixed(0)}%
                   </span>
                 </label>
@@ -422,11 +502,9 @@ export const InferenceStudio: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="flex justify-between font-mono text-[10.5px] uppercase text-[#A1A1AA]">
-                  <span>MAX COST CAP</span>
-                  <span className="font-bold text-[#F4F4F0]">
-                    ${budget.max_cost_usd.toFixed(4)}
-                  </span>
+                <label className="flex justify-between text-sm text-[#A1A1AA]">
+                  <span>Cost limit</span>
+                  <span className="font-mono text-[#F4F4F0]">${budget.max_cost_usd.toFixed(4)}</span>
                 </label>
                 <input
                   type="range"
@@ -439,9 +517,9 @@ export const InferenceStudio: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="flex justify-between font-mono text-[10.5px] uppercase text-[#A1A1AA]">
-                  <span>LATENCY SLA</span>
-                  <span className="font-bold text-[#FF5436]">{budget.max_latency_ms} MS</span>
+                <label className="flex justify-between text-sm text-[#A1A1AA]">
+                  <span>Time limit</span>
+                  <span className="font-mono text-[#F4F4F0]">{budget.max_latency_ms} ms</span>
                 </label>
                 <input
                   type="range"
@@ -455,428 +533,299 @@ export const InferenceStudio: React.FC<Props> = ({
                   className="mt-2 w-full accent-[#FF5436]"
                 />
               </div>
-              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] uppercase text-[#F4F4F0]">
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={budget.allow_rag}
-                    onChange={(e) => setBudget({ ...budget, allow_rag: e.target.checked })}
-                    className="accent-[#3875F6]"
-                  />
-                  RAG
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={budget.allow_tools}
-                    onChange={(e) => setBudget({ ...budget, allow_tools: e.target.checked })}
-                    className="accent-[#3875F6]"
-                  />
-                  TOOLS
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={budget.allow_verification}
-                    onChange={(e) =>
-                      setBudget({ ...budget, allow_verification: e.target.checked })
-                    }
-                    className="accent-[#FF5436]"
-                  />
-                  VERIFIER
-                </label>
-              </div>
             </div>
-          )}
-        </div>
-      </div>
+
+            <div className="flex flex-wrap items-center gap-6 text-base text-[#D4D4D8]">
+              <label className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={budget.allow_rag}
+                  onChange={(e) => setBudget({ ...budget, allow_rag: e.target.checked })}
+                  className="h-4 w-4 accent-[#3875F6]"
+                />
+                Look up in your documents
+              </label>
+              <label className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={budget.allow_tools}
+                  onChange={(e) => setBudget({ ...budget, allow_tools: e.target.checked })}
+                  className="h-4 w-4 accent-[#3875F6]"
+                />
+                Use Calculator
+              </label>
+              <label className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={budget.allow_verification}
+                  onChange={(e) =>
+                    setBudget({ ...budget, allow_verification: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-[#FF5436]"
+                />
+                Second model that double-checks
+              </label>
+            </div>
+          </div>
+        )}
+      </section>
 
       {errorMsg && (
-        <div className="brutal-card-orange px-4 py-3 font-mono text-xs text-[#FF5436]">
-          ERROR // {errorMsg}
-        </div>
+        <div className="brutal-card-orange p-5 text-base text-[#F4F4F0]">{errorMsg}</div>
       )}
 
-      {escalationBanner && (
-        <div className="brutal-card-orange flex items-center gap-3 px-4 py-3">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-[#FF5436]" />
-          <div className="font-mono text-xs text-[#F4F4F0]">
-            <span className="mr-2 rounded-[3px] bg-[#FF5436] px-1.5 py-0.5 font-bold text-white uppercase">
-              AUTO-ESCALATION
+      {isStreaming && !response && (
+        <section className="brutal-card p-6 sm:p-8">
+          <div className="flex items-center gap-3 text-base text-[#F4F4F0]">
+            <Loader2 className="h-5 w-5 animate-spin text-[#3875F6]" />
+            <span>
+              {retriedDuringStream
+                ? 'First answer looked unsure. Retrying with a stronger model...'
+                : 'Finding the best model and answering your question...'}
             </span>
-            {escalationBanner}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* SECTION 02: LIVE COMPUTATIONAL DAG CANVAS */}
-      <div className="brutal-card flex overflow-hidden">
-        <div className="hidden sm:flex w-16 shrink-0 flex-col items-center bg-[#F4F4F0] pt-6 font-display text-2xl font-black text-[#09090B]">
-          02
-        </div>
-        <div className="min-w-0 flex-1 p-5 sm:p-6">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-xl font-black tracking-tight text-[#F4F4F0] uppercase">
-                MODEL / TOOL GRAPH EXECUTION
-              </h2>
-              <p className="mt-0.5 font-mono text-[11px] text-[#9A9AA6]">
-                Click any executed node to inspect latency, token footprint, and USD cost.
-              </p>
-            </div>
-            {response && (
-              <span className="rounded-[4px] border border-[#3875F6] bg-[#3875F6]/15 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-[#F4F4F0]">
-                {response.metrics.stopping_reason}
-              </span>
+      {response && (
+        <section className="space-y-8">
+          <div className="brutal-card p-6 sm:p-8">
+            <h2 className="font-display text-2xl font-black text-[#F4F4F0]">Answer</h2>
+
+            {hasRetried && (
+              <div className="mt-4 flex items-center gap-3 rounded-[5px] border-[1.5px] border-[#FF5436] bg-[#09090B] px-4 py-3 text-base text-[#F4F4F0]">
+                <AlertTriangle className="h-5 w-5 shrink-0 text-[#FF5436]" />
+                <span>Retried with a stronger model because the first answer looked unsure.</span>
+              </div>
             )}
+
+            <div className="mt-5 space-y-2 text-base">
+              {renderFormattedText(response.answer)}
+            </div>
+
+            <div className="mt-6 border-t border-[#F4F4F0]/20 pt-5 text-base text-[#D4D4D8]">
+              {buildAnswerSummaryLine(response)}
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center gap-3 text-base text-[#A1A1AA]">
+              <span>Was this answer helpful?</span>
+              <button
+                type="button"
+                onClick={() => handleFeedback(true)}
+                className={`rounded-[4px] border-[1.5px] px-3.5 py-1 font-sans text-sm font-semibold transition ${
+                  feedbackSent === 'yes'
+                    ? 'border-[#3875F6] bg-[#3875F6] text-white'
+                    : 'border-[#F4F4F0]/40 text-[#F4F4F0] hover:border-[#3875F6]'
+                }`}
+              >
+                Yes
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFeedback(false)}
+                className={`rounded-[4px] border-[1.5px] px-3.5 py-1 font-sans text-sm font-semibold transition ${
+                  feedbackSent === 'no'
+                    ? 'border-[#FF5436] bg-[#FF5436] text-white'
+                    : 'border-[#F4F4F0]/40 text-[#F4F4F0] hover:border-[#FF5436]'
+                }`}
+              >
+                No
+              </button>
+              {feedbackSent && (
+                <span className="text-sm font-medium text-[#3875F6]">Saved to Learning.</span>
+              )}
+            </div>
           </div>
 
-          <DAGVisualizer
-            nodes={nodes}
-            edges={edges}
-            selectedNodeId={selectedNode?.id || null}
-            onSelectNode={setSelectedNode}
-            isStreaming={isStreaming}
-          />
-
-          {selectedNode && (
-            <div className="mt-4 brutal-card-blue p-4">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+            <div
+              className={`p-5 ${understandDone ? 'brutal-card-blue' : 'brutal-card-sm opacity-75'}`}
+            >
               <div className="flex items-center justify-between">
-                <div>
-                  <span className="rounded-[3px] bg-[#3875F6] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-white">
-                    NODE INSPECTOR · {selectedNode.node_type}
+                <span className="font-display text-lg font-black text-[#F4F4F0]">Understand</span>
+                {understandDone && (
+                  <span className="flex h-6 w-6 items-center justify-center rounded-[3px] bg-[#3875F6] text-white">
+                    <Check className="h-4 w-4 stroke-[3]" />
                   </span>
-                  <h4 className="mt-1.5 font-display text-base font-black uppercase text-[#F4F4F0]">
-                    {selectedNode.label}
-                  </h4>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedNode(null)}
-                  className="rounded-[4px] border border-[#F4F4F0]/40 p-1 text-[#F4F4F0] hover:border-[#F4F4F0]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                )}
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-2.5 font-mono text-xs sm:grid-cols-4">
-                <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-2.5">
-                  <div className="text-[10px] text-[#8E8E9B]">MODEL / ENGINE</div>
-                  <div className="mt-0.5 truncate text-[#F4F4F0]">
-                    {selectedNode.model_id || 'LOCAL CPU'}
-                  </div>
-                </div>
-                <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-2.5">
-                  <div className="text-[10px] text-[#8E8E9B]">LATENCY</div>
-                  <div className="mt-0.5 font-bold text-[#3875F6]">
-                    {selectedNode.latency_ms.toFixed(1)} MS
-                  </div>
-                </div>
-                <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-2.5">
-                  <div className="text-[10px] text-[#8E8E9B]">TOKENS (IN / OUT)</div>
-                  <div className="mt-0.5 text-[#F4F4F0]">
-                    {selectedNode.prompt_tokens} / {selectedNode.completion_tokens}
-                  </div>
-                </div>
-                <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-2.5">
-                  <div className="text-[10px] text-[#8E8E9B]">USD COST</div>
-                  <div className="mt-0.5 font-bold text-[#F4F4F0]">
-                    ${selectedNode.cost_usd.toFixed(6)}
-                  </div>
-                </div>
-              </div>
-              {selectedNode.output_preview && (
-                <div className="mt-2.5 rounded-[4px] border border-[#F4F4F0]/20 bg-[#09090B] p-2.5 font-mono text-[11px] text-[#D4D4D8]">
-                  {selectedNode.output_preview}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* SECTION 03: SYNTHESIZED OUTPUT & TELEMETRY */}
-      {(response || activeComplexity) && (
-        <div className="brutal-card flex overflow-hidden">
-          <div className="hidden sm:flex w-16 shrink-0 flex-col items-center bg-[#F4F4F0] pt-6 font-display text-2xl font-black text-[#09090B]">
-            03
-          </div>
-          <div className="flex-1 p-5 sm:p-6">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-xl font-black tracking-tight text-[#F4F4F0] uppercase">
-                OUTPUT, CONFIDENCE &amp; COST TELEMETRY
-              </h2>
-              {response && (
-                <div className="flex items-center gap-2 font-mono text-[10px] uppercase">
-                  <span className="text-[#8E8E9B]">TRAIN SELF-OPTIMIZER:</span>
-                  <button
-                    type="button"
-                    onClick={() => handleFeedback(true)}
-                    className={`rounded-[4px] border-[1.5px] p-1.5 transition ${
-                      feedbackSent === 'up'
-                        ? 'border-[#3875F6] bg-[#3875F6] text-white'
-                        : 'border-[#F4F4F0]/50 text-[#F4F4F0] hover:border-[#3875F6]'
-                    }`}
-                    title="Reinforce routing efficiency"
-                  >
-                    <ThumbsUp className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleFeedback(false)}
-                    className={`rounded-[4px] border-[1.5px] p-1.5 transition ${
-                      feedbackSent === 'down'
-                        ? 'border-[#FF5436] bg-[#FF5436] text-white'
-                        : 'border-[#F4F4F0]/50 text-[#F4F4F0] hover:border-[#FF5436]'
-                    }`}
-                    title="Tighten complexity & confidence thresholds"
-                  >
-                    <ThumbsDown className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+              <p className="mt-2.5 text-base text-[#D4D4D8]">{understandNote}</p>
             </div>
 
-            {response && (
-              <div className="mb-5 grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-                <div className="brutal-card-blue p-3.5">
-                  <div className="font-mono text-[10px] tracking-wider text-[#9A9AA6] uppercase">
-                    END-TO-END LATENCY
-                  </div>
-                  <div className="mt-1 font-display text-2xl font-black text-[#F4F4F0]">
-                    {response.metrics.total_latency_ms.toFixed(0)} ms
-                  </div>
-                  <div className="mt-1 font-mono text-[10px] font-bold text-[#3875F6]">
-                    {response.metrics.latency_savings_pct > 0
-                      ? `-${response.metrics.latency_savings_pct}% VS FIXED LARGE`
-                      : 'MONOLITHIC BASELINE'}
-                  </div>
-                </div>
-
-                <div className="brutal-card-sm p-3.5">
-                  <div className="font-mono text-[10px] tracking-wider text-[#9A9AA6] uppercase">
-                    INFERENCE COST
-                  </div>
-                  <div className="mt-1 font-display text-2xl font-black text-[#F4F4F0]">
-                    ${response.metrics.total_cost_usd.toFixed(5)}
-                  </div>
-                  <div className="mt-1 font-mono text-[10px] font-bold text-[#F4F4F0]">
-                    {response.metrics.cost_savings_pct > 0
-                      ? `-${response.metrics.cost_savings_pct}% COST SAVED`
-                      : 'MONOLITHIC BASELINE'}
-                  </div>
-                </div>
-
-                <div className="brutal-card-sm p-3.5">
-                  <div className="font-mono text-[10px] tracking-wider text-[#9A9AA6] uppercase">
-                    TOTAL TOKENS
-                  </div>
-                  <div className="mt-1 font-display text-2xl font-black text-[#F4F4F0]">
-                    {response.metrics.total_tokens.toLocaleString()}
-                  </div>
-                  <div className="mt-1 font-mono text-[10px] text-[#9A9AA6]">
-                    {response.metrics.total_prompt_tokens} IN ·{' '}
-                    {response.metrics.total_completion_tokens} OUT
-                  </div>
-                </div>
-
-                <div
-                  className={
-                    response.metrics.escalations_triggered > 0
-                      ? 'brutal-card-orange p-3.5'
-                      : 'brutal-card-blue p-3.5'
-                  }
-                >
-                  <div className="font-mono text-[10px] tracking-wider text-[#9A9AA6] uppercase">
-                    CONFIDENCE SCORE
-                  </div>
-                  <div className="mt-1 font-display text-2xl font-black text-[#F4F4F0]">
-                    {(response.confidence.score * 100).toFixed(1)}%
-                  </div>
-                  <div
-                    className={`mt-1 font-mono text-[10px] font-bold uppercase ${
-                      response.metrics.escalations_triggered > 0
-                        ? 'text-[#FF5436]'
-                        : 'text-[#3875F6]'
-                    }`}
-                  >
-                    {response.metrics.escalations_triggered > 0
-                      ? `ESCALATED ${response.metrics.escalations_triggered}X`
-                      : 'EARLY TERMINATION'}
-                  </div>
-                </div>
+            <div
+              className={`p-5 ${answerDone ? 'brutal-card-blue' : 'brutal-card-sm opacity-75'}`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-display text-lg font-black text-[#F4F4F0]">Answer</span>
+                {answerDone && (
+                  <span className="flex h-6 w-6 items-center justify-center rounded-[3px] bg-[#3875F6] text-white">
+                    <Check className="h-4 w-4 stroke-[3]" />
+                  </span>
+                )}
               </div>
-            )}
+              <p className="mt-2.5 text-base text-[#D4D4D8]">{answerNote}</p>
+            </div>
 
-            {/* 3-Track Inspired Split: Answer vs Complexity vs Confidence */}
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              <div className="space-y-4 lg:col-span-8">
-                {response && (
-                  <div className="rounded-[5px] border-[1.5px] border-[#F4F4F0]/50 bg-[#09090B] p-5">
-                    <span className="inline-block rounded-[3px] bg-[#F4F4F0] px-2 py-0.5 font-mono text-[10px] font-bold text-[#09090B] uppercase">
-                      FINAL SYNTHESIZED ANSWER
+            <div
+              className={`p-5 ${
+                hasRetried
+                  ? 'brutal-card-orange'
+                  : checkDone
+                  ? 'brutal-card-blue'
+                  : 'brutal-card-sm opacity-75'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-display text-lg font-black text-[#F4F4F0]">
+                  Double-check
+                </span>
+                {hasRetried ? (
+                  <span className="flex h-6 w-6 items-center justify-center rounded-[3px] bg-[#FF5436] text-white">
+                    <AlertTriangle className="h-4 w-4" />
+                  </span>
+                ) : (
+                  checkDone && (
+                    <span className="flex h-6 w-6 items-center justify-center rounded-[3px] bg-[#3875F6] text-white">
+                      <Check className="h-4 w-4 stroke-[3]" />
                     </span>
-                    <div className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-[#F4F4F0]">
-                      {response.answer}
-                    </div>
-
-                    {response.tool_results.length > 0 && (
-                      <div className="mt-4 rounded-[5px] border-[1.5px] border-[#3875F6] bg-[#111116] p-3">
-                        <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[10.5px] font-bold uppercase text-[#3875F6]">
-                          <Calculator className="h-3.5 w-3.5" />
-                          SANDBOXED AST TOOL OUTPUT
-                        </div>
-                        {response.tool_results.map((t, idx) => (
-                          <div key={idx} className="font-mono text-xs text-[#F4F4F0]">
-                            ▪ {t.tool_name}({t.expression}) →{' '}
-                            <span className="font-bold text-[#3875F6]">{t.result}</span>{' '}
-                            <span className="text-[#8E8E9B]">({t.latency_ms}ms)</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {response.rag_chunks.length > 0 && (
-                      <div className="mt-3 rounded-[5px] border-[1.5px] border-[#F4F4F0]/60 bg-[#111116] p-3">
-                        <div className="mb-2 flex items-center gap-1.5 font-mono text-[10.5px] font-bold uppercase text-[#F4F4F0]">
-                          <Database className="h-3.5 w-3.5" />
-                          RETRIEVED RAG EVIDENCE ({response.rag_chunks.length})
-                        </div>
-                        <div className="space-y-2">
-                          {response.rag_chunks.map((c, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-[4px] border border-[#F4F4F0]/20 bg-[#09090B] p-2.5 text-xs"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-[#F4F4F0]">▪ {c.title}</span>
-                                <span className="rounded-[3px] bg-[#3875F6] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                                  COSINE {c.similarity.toFixed(2)}
-                                </span>
-                              </div>
-                              <p className="mt-1 text-[#A1A1AA]">{c.chunk_text}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {response.verification && (
-                      <div className="mt-3 rounded-[5px] border-[1.5px] border-[#FF5436] bg-[#111116] p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px]">
-                          <span className="flex items-center gap-1.5 font-bold uppercase text-[#FF5436]">
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            CROSS-MODEL VERIFIER ({response.verification.verifier_model})
-                          </span>
-                          <span className="rounded-[3px] bg-[#FF5436] px-2 py-0.5 font-bold text-white uppercase">
-                            {response.verification.verdict} ·{' '}
-                            {(response.verification.confidence_after * 100).toFixed(0)}%
-                          </span>
-                        </div>
-                        <p className="mt-1.5 text-xs text-[#D4D4D8]">
-                          {response.verification.critique}
-                        </p>
-                      </div>
-                    )}
-                  </div>
+                  )
                 )}
               </div>
+              <p className="mt-2.5 text-base text-[#D4D4D8]">{checkNote}</p>
+            </div>
+          </div>
 
-              <div className="space-y-4 lg:col-span-4">
-                {activeComplexity && (
-                  <div className="rounded-[5px] border-[1.5px] border-[#3875F6] bg-[#09090B] p-4 shadow-[4px_4px_0px_#3875F6]">
+          <div className="brutal-card p-6">
+            <button
+              type="button"
+              onClick={() => setShowHowItWorked((v) => !v)}
+              className="flex w-full items-center justify-between text-left"
+            >
+              <span className="flex items-center gap-2.5 font-sans text-base font-bold text-[#F4F4F0]">
+                {showHowItWorked ? (
+                  <ChevronDown className="h-5 w-5 text-[#3875F6]" />
+                ) : (
+                  <ChevronRight className="h-5 w-5 text-[#3875F6]" />
+                )}
+                Show how it worked
+              </span>
+              <span className="text-sm text-[#A1A1AA]">
+                {showHowItWorked ? 'Hide details' : 'Graph, sources, and technical details'}
+              </span>
+            </button>
+
+            {showHowItWorked && (
+              <div className="mt-6 space-y-6 border-t border-[#F4F4F0]/20 pt-6">
+                <DAGVisualizer
+                  nodes={nodes}
+                  edges={edges}
+                  selectedNodeId={selectedNode?.id || null}
+                  onSelectNode={setSelectedNode}
+                  isStreaming={isStreaming}
+                />
+
+                {selectedNode && (
+                  <div className="brutal-card-blue p-5">
                     <div className="flex items-center justify-between">
-                      <span className="rounded-[3px] bg-[#3875F6] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-white">
-                        COMPLEXITY PROFILE
-                      </span>
-                      <span className="font-mono text-[10px] text-[#A1A1AA]">
-                        {activeComplexity.estimator_latency_ms.toFixed(1)} MS
-                      </span>
+                      <h4 className="font-display text-lg font-bold text-[#F4F4F0]">
+                        Step details: {plainNodeLabel(selectedNode)}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNode(null)}
+                        className="rounded-[4px] border border-[#F4F4F0]/40 p-1 text-[#F4F4F0]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
                     </div>
-
-                    <div className="mt-3 flex items-baseline justify-between">
-                      <span className="font-mono text-[11px] uppercase text-[#A1A1AA]">SCORE</span>
-                      <span className="font-display text-2xl font-black text-[#F4F4F0]">
-                        {(activeComplexity.complexity_score * 100).toFixed(0)}/100
-                      </span>
-                    </div>
-                    <div className="mt-1.5 h-2.5 border border-[#F4F4F0]/40 bg-[#111116]">
-                      <div
-                        className="h-full bg-[#3875F6] transition-all duration-300"
-                        style={{ width: `${activeComplexity.complexity_score * 100}%` }}
-                      />
-                    </div>
-
-                    <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10.5px]">
-                      <div className="border border-[#F4F4F0]/20 bg-[#111116] p-2">
-                        <div className="text-[#8E8E9B]">DOMAIN</div>
-                        <div className="mt-0.5 font-bold uppercase text-[#F4F4F0]">
-                          {activeComplexity.domain}
+                    <div className="mt-4 grid grid-cols-2 gap-3 font-mono text-sm sm:grid-cols-4">
+                      <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-3">
+                        <div className="text-xs text-[#8E8E9B]">Model</div>
+                        <div className="mt-1 truncate text-[#F4F4F0]">
+                          {selectedNode.model_id || 'Local check'}
                         </div>
                       </div>
-                      <div className="border border-[#F4F4F0]/20 bg-[#111116] p-2">
-                        <div className="text-[#8E8E9B]">RISK</div>
-                        <div
-                          className={`mt-0.5 font-bold uppercase ${
-                            activeComplexity.risk_level === 'high'
-                              ? 'text-[#FF5436]'
-                              : 'text-[#3875F6]'
-                          }`}
-                        >
-                          {activeComplexity.risk_level}
+                      <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-3">
+                        <div className="text-xs text-[#8E8E9B]">Time</div>
+                        <div className="mt-1 text-[#3875F6]">
+                          {selectedNode.latency_ms.toFixed(0)} ms
+                        </div>
+                      </div>
+                      <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-3">
+                        <div className="text-xs text-[#8E8E9B]">Tokens</div>
+                        <div className="mt-1 text-[#F4F4F0]">
+                          {selectedNode.prompt_tokens + selectedNode.completion_tokens}
+                        </div>
+                      </div>
+                      <div className="rounded-[4px] border border-[#F4F4F0]/25 bg-[#09090B] p-3">
+                        <div className="text-xs text-[#8E8E9B]">Cost</div>
+                        <div className="mt-1 text-[#F4F4F0]">
+                          ${selectedNode.cost_usd.toFixed(6)}
                         </div>
                       </div>
                     </div>
-
-                    <ul className="mt-3 space-y-1.5 text-xs text-[#D4D4D8]">
-                      {activeComplexity.reasoning_signals.map((sig, i) => (
-                        <li key={i} className="flex items-start gap-2">
-                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 bg-[#F4F4F0]" />
-                          <span>{sig}</span>
-                        </li>
-                      ))}
-                    </ul>
                   </div>
                 )}
 
-                {response && (
-                  <div className="rounded-[5px] border-[1.5px] border-[#FF5436] bg-[#09090B] p-4 shadow-[4px_4px_0px_#FF5436]">
-                    <div className="flex items-center justify-between">
-                      <span className="rounded-[3px] bg-[#FF5436] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-white">
-                        CONFIDENCE CHECK
-                      </span>
-                      <span className="font-mono text-[10px] font-bold uppercase text-[#F4F4F0]">
-                        {response.confidence.passed ? 'PASSED' : response.confidence.action}
-                      </span>
-                    </div>
+                <div className="rounded-[5px] border border-[#F4F4F0]/30 bg-[#09090B] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-display text-lg font-bold text-[#F4F4F0]">
+                      How sure the system is
+                    </h4>
+                    <span className="font-mono text-base font-bold text-[#3875F6]">
+                      {(response.confidence.score * 100).toFixed(0)}% sure (needed{' '}
+                      {(response.confidence.threshold * 100).toFixed(0)}%)
+                    </span>
+                  </div>
+                  <p className="mt-2 text-base text-[#A1A1AA]">{response.confidence.rationale}</p>
+                </div>
 
-                    <div className="mt-3 space-y-2.5">
-                      {Object.entries(response.confidence.signals).map(([key, val]) => (
-                        <div key={key}>
-                          <div className="flex justify-between font-mono text-[10.5px] uppercase">
-                            <span className="text-[#A1A1AA]">{key.replace(/_/g, ' ')}</span>
-                            <span className="font-bold text-[#F4F4F0]">
-                              {(val * 100).toFixed(0)}%
-                            </span>
-                          </div>
-                          <div className="mt-1 h-2 border border-[#F4F4F0]/30 bg-[#111116]">
-                            <div
-                              className={`h-full ${val >= 0.78 ? 'bg-[#3875F6]' : 'bg-[#FF5436]'}`}
-                              style={{ width: `${Math.min(100, val * 100)}%` }}
-                            />
-                          </div>
+                {response.tool_results.length > 0 && (
+                  <div className="rounded-[5px] border border-[#3875F6] bg-[#09090B] p-5">
+                    <h4 className="font-display text-lg font-bold text-[#F4F4F0]">Calculator</h4>
+                    <div className="mt-2 space-y-2 font-mono text-sm text-[#D4D4D8]">
+                      {response.tool_results.map((t, i) => (
+                        <div key={i}>
+                          {t.expression} → <strong className="text-[#3875F6]">{t.result}</strong>
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
 
-                    <p className="mt-3 border-t border-[#F4F4F0]/20 pt-2.5 font-mono text-[10.5px] leading-relaxed text-[#A1A1AA]">
-                      {response.confidence.rationale}
+                {response.rag_chunks.length > 0 && (
+                  <div className="rounded-[5px] border border-[#F4F4F0]/35 bg-[#09090B] p-5">
+                    <h4 className="font-display text-lg font-bold text-[#F4F4F0]">
+                      Looked up in your documents
+                    </h4>
+                    <div className="mt-3 space-y-3">
+                      {response.rag_chunks.map((c, i) => (
+                        <div
+                          key={i}
+                          className="rounded-[4px] border border-[#F4F4F0]/20 bg-[#111116] p-3.5"
+                        >
+                          <div className="font-semibold text-[#F4F4F0]">{c.title}</div>
+                          <p className="mt-1 text-base text-[#A1A1AA]">{c.chunk_text}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {response.verification && (
+                  <div className="rounded-[5px] border border-[#FF5436] bg-[#09090B] p-5">
+                    <h4 className="font-display text-lg font-bold text-[#F4F4F0]">
+                      Second model that double-checks
+                    </h4>
+                    <p className="mt-2 text-base text-[#D4D4D8]">
+                      {response.verification.critique}
                     </p>
                   </div>
                 )}
               </div>
-            </div>
+            )}
           </div>
-        </div>
+        </section>
       )}
     </div>
   );

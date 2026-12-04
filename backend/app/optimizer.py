@@ -259,31 +259,31 @@ class SelfOptimizer:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT escalations, confidence, initial_tier, helpful FROM inference_runs "
-                "WHERE mode = 'adaptive' ORDER BY timestamp DESC LIMIT 50"
+                "WHERE mode = 'adaptive' ORDER BY timestamp DESC LIMIT 25"
             ).fetchall()
 
-        if not rows:
-            event = "Policy check complete: awaiting adaptive traffic before rebalancing."
-        else:
-            esc_rate = sum(1 for r in rows if r["escalations"] > 0) / len(rows)
-            avg_conf = sum(float(r["confidence"]) for r in rows) / len(rows)
+        if rows_len := len(rows):
+            esc_rate = sum(1 for r in rows if r["escalations"] > 0) / rows_len
+            avg_conf = sum(float(r["confidence"]) for r in rows) / rows_len
             if esc_rate > 0.30:
                 self.small_to_medium = max(0.24, round(self.small_to_medium - 0.03, 3))
                 event = (
-                    f"Batch optimization: high escalation rate ({esc_rate*100:.1f}%) -> "
-                    f"lowered small->medium threshold to {self.small_to_medium:.3f}"
+                    "Too many recent questions had to retry, so NeuroRoute now sends slightly more "
+                    "questions straight to the Balanced model."
                 )
             elif esc_rate < 0.08 and avg_conf > 0.86:
                 self.small_to_medium = min(0.46, round(self.small_to_medium + 0.02, 3))
                 event = (
-                    f"Batch optimization: low escalation ({esc_rate*100:.1f}%) & high confidence "
-                    f"({avg_conf:.2f}) -> expanded fast-path threshold to {self.small_to_medium:.3f}"
+                    "Recent answers looked steady with very few retries, so NeuroRoute now lets "
+                    "more questions use the Fast model first."
                 )
             else:
                 event = (
-                    f"Batch optimization: policy Pareto-optimal (escalation={esc_rate*100:.1f}%, "
-                    f"mean confidence={avg_conf:.2f})"
+                    "Checked recent questions and kept the current routing rules because speed "
+                    "and retries are well balanced."
                 )
+        else:
+            event = "No recent questions yet, so routing rules stayed at their current settings."
 
         self.adaptation_count += 1
         self.adaptation_log.append(
@@ -314,20 +314,37 @@ class SelfOptimizer:
         self._save_policy()
         return self.get_policy_state()
 
-    def get_policy_state(self) -> PolicyState:
+    def clear_history(self) -> Dict[str, Any]:
         with self._connect() as conn:
-            total = conn.execute(
-                "SELECT COUNT(*) AS c FROM inference_runs WHERE mode = 'adaptive'"
-            ).fetchone()["c"]
-            esc = conn.execute(
-                "SELECT COUNT(*) AS c FROM inference_runs WHERE mode = 'adaptive' AND escalations > 0"
-            ).fetchone()["c"]
-            fb_total = conn.execute(
-                "SELECT COUNT(*) AS c FROM inference_runs WHERE helpful IS NOT NULL"
-            ).fetchone()["c"]
-            fb_pos = conn.execute(
-                "SELECT COUNT(*) AS c FROM inference_runs WHERE helpful = 1"
-            ).fetchone()["c"]
+            conn.execute("DELETE FROM inference_runs")
+        self.adaptation_log.append(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "event": "Cleared saved question history.",
+                "small_to_medium": self.small_to_medium,
+                "medium_to_large": self.medium_to_large,
+            }
+        )
+        self._save_policy()
+        return self.get_telemetry_summary(limit=25)
+
+    def get_policy_state(self, limit: int = 25) -> PolicyState:
+        with self._connect() as conn:
+            recent = conn.execute(
+                """
+                SELECT escalations, helpful
+                FROM inference_runs
+                WHERE mode = 'adaptive'
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+        total = len(recent)
+        esc = sum(1 for r in recent if int(r["escalations"]) > 0)
+        fb_rows = [r for r in recent if r["helpful"] is not None]
+        fb_pos = sum(1 for r in fb_rows if int(r["helpful"]) == 1)
 
         return PolicyState(
             small_to_medium_threshold=self.small_to_medium,
@@ -336,13 +353,13 @@ class SelfOptimizer:
             default_confidence_threshold=self.confidence_threshold,
             total_runs_observed=int(total),
             escalation_rate=round(esc / total, 3) if total else 0.0,
-            positive_feedback_rate=round(fb_pos / fb_total, 3) if fb_total else 1.0,
+            positive_feedback_rate=round(fb_pos / len(fb_rows), 3) if fb_rows else 1.0,
             adaptation_count=self.adaptation_count,
             last_updated=self.last_updated,
             adaptation_log=self.adaptation_log[-12:],
         )
 
-    def get_telemetry_summary(self, limit: int = 30) -> Dict[str, Any]:
+    def get_telemetry_summary(self, limit: int = 25) -> Dict[str, Any]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -351,42 +368,31 @@ class SelfOptimizer:
                        total_tokens, total_cost_usd, baseline_cost_usd,
                        baseline_latency_ms, stopping_reason, execution_mode, helpful
                 FROM inference_runs
+                WHERE mode = 'adaptive'
                 ORDER BY timestamp DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
-            agg = conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS total_runs,
-                    COALESCE(AVG(total_latency_ms), 0) AS avg_latency_ms,
-                    COALESCE(AVG(baseline_latency_ms), 0) AS avg_baseline_latency_ms,
-                    COALESCE(SUM(total_cost_usd), 0) AS total_cost_usd,
-                    COALESCE(SUM(baseline_cost_usd), 0) AS total_baseline_cost_usd,
-                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                    COALESCE(AVG(confidence), 0) AS avg_confidence,
-                    COALESCE(SUM(CASE WHEN escalations > 0 THEN 1 ELSE 0 END), 0) AS escalated_runs
-                FROM inference_runs
-                WHERE mode = 'adaptive'
-                """
-            ).fetchone()
-            tier_rows = conn.execute(
-                """
-                SELECT initial_tier, COUNT(*) AS count
-                FROM inference_runs
-                WHERE mode = 'adaptive'
-                GROUP BY initial_tier
-                """
-            ).fetchall()
 
-        total_cost = float(agg["total_cost_usd"])
-        baseline_cost = float(agg["total_baseline_cost_usd"])
-        avg_lat = float(agg["avg_latency_ms"])
-        base_lat = float(agg["avg_baseline_latency_ms"])
-        total_runs = int(agg["total_runs"])
+        total_runs = len(rows)
+        total_cost = sum(float(r["total_cost_usd"]) for r in rows)
+        baseline_cost = sum(float(r["baseline_cost_usd"]) for r in rows)
+        avg_lat = (sum(float(r["total_latency_ms"]) for r in rows) / total_runs) if total_runs else 0.0
+        base_lat = (sum(float(r["baseline_latency_ms"]) for r in rows) / total_runs) if total_runs else 0.0
+        total_tokens = sum(int(r["total_tokens"]) for r in rows)
+        avg_conf = (sum(float(r["confidence"]) for r in rows) / total_runs) if total_runs else 0.0
+        escalated_runs = sum(1 for r in rows if int(r["escalations"]) > 0)
+
+        tier_dist: Dict[str, int] = {}
+        for r in rows:
+            t = str(r["initial_tier"])
+            tier_dist[t] = tier_dist.get(t, 0) + 1
+
+        esc_pct = round((escalated_runs / total_runs) * 100.0, 1) if total_runs else 0.0
 
         return {
+            "window_limit": limit,
             "total_adaptive_runs": total_runs,
             "avg_latency_ms": round(avg_lat, 1),
             "avg_baseline_latency_ms": round(base_lat, 1),
@@ -402,16 +408,13 @@ class SelfOptimizer:
             )
             if baseline_cost > 0
             else 0.0,
-            "total_tokens": int(agg["total_tokens"]),
-            "avg_confidence": round(float(agg["avg_confidence"]), 3),
-            "escalation_rate_pct": round(
-                (int(agg["escalated_runs"]) / total_runs) * 100.0, 1
-            )
-            if total_runs
-            else 0.0,
-            "tier_distribution": {r["initial_tier"]: int(r["count"]) for r in tier_rows},
+            "total_tokens": total_tokens,
+            "avg_confidence": round(avg_conf, 3),
+            "escalated_runs": escalated_runs,
+            "escalation_rate_pct": esc_pct,
+            "tier_distribution": tier_dist,
             "recent_runs": [dict(r) for r in rows],
-            "policy": self.get_policy_state().model_dump(),
+            "policy": self.get_policy_state(limit=limit).model_dump(),
         }
 
 

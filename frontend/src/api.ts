@@ -37,6 +37,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ groq_api_key, force_simulation }),
     }),
+  testConnection: (groq_api_key: string) =>
+    jsonFetch<{
+      ok: boolean;
+      latency_ms: number;
+      model_count: number;
+      message: string;
+    }>('/settings/test', {
+      method: 'POST',
+      body: JSON.stringify({ groq_api_key, force_simulation: false }),
+    }),
   infer: (req: InferenceRequest) =>
     jsonFetch<InferenceResponse>('/infer', {
       method: 'POST',
@@ -47,7 +57,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ run_id, helpful, comment }),
     }),
-  getTelemetry: (limit = 30) => jsonFetch<Record<string, unknown>>(`/telemetry?limit=${limit}`),
+  getTelemetry: (limit = 25) => jsonFetch<Record<string, unknown>>(`/telemetry?limit=${limit}`),
+  clearTelemetryHistory: () =>
+    jsonFetch<Record<string, unknown>>('/telemetry/history', { method: 'DELETE' }),
   optimizePolicy: () => jsonFetch<PolicyState>('/policy/optimize', { method: 'POST' }),
   resetPolicy: () => jsonFetch<PolicyState>('/policy/reset', { method: 'POST' }),
   listRagDocuments: () =>
@@ -86,7 +98,7 @@ export async function streamInference(
     body: JSON.stringify(req),
   });
   if (!res.ok || !res.body) {
-    throw new Error(`Streaming request failed (${res.status})`);
+    throw new Error('Could not reach NeuroRoute to answer your question.');
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -116,4 +128,59 @@ export async function streamInference(
     }
   }
   return finalResponse;
+}
+
+export async function streamBenchmark(
+  onProgress: (completed: number, total: number, currentQuery: string) => void
+): Promise<BenchmarkSummary> {
+  const res = await fetch(`${API_BASE}/benchmark/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok || !res.body) {
+    throw new Error('Could not start the comparison. Check that the backend server is running.');
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let summary: BenchmarkSummary | null = null;
+  let streamError: string | null = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() || '';
+    for (const part of parts) {
+      const line = part.trim();
+      if (!line.startsWith('data:')) continue;
+      const raw = line.slice(5).trim();
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (parsed.type === 'progress') {
+          onProgress(
+            Number(parsed.completed || 0),
+            Number(parsed.total || 12),
+            String(parsed.current_query || '')
+          );
+        } else if (parsed.type === 'completed' && parsed.summary) {
+          summary = parsed.summary as BenchmarkSummary;
+        } else if (parsed.type === 'error') {
+          streamError = String(parsed.message || 'The comparison stopped unexpectedly.');
+        }
+      } catch {
+        // Ignore partial chunk
+      }
+    }
+  }
+
+  if (streamError) {
+    throw new Error(streamError);
+  }
+  if (!summary) {
+    throw new Error('The comparison did not finish. Please try again in a moment.');
+  }
+  return summary;
 }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from .config import settings
 from .executor import executor
@@ -107,9 +107,13 @@ def _score_answer(answer: str, expected_keywords: List[str], had_rag_or_tool_nee
     return round(min(1.0, keyword_score), 3)
 
 
-async def run_benchmark_suite(max_cases: int | None = None) -> BenchmarkSummary:
+async def run_benchmark_suite(
+    max_cases: int | None = None,
+    on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+) -> BenchmarkSummary:
     """Execute Adaptive, Fixed Small, and Fixed Large pipelines on the same dataset."""
     dataset = BENCHMARK_DATASET[:max_cases] if max_cases else BENCHMARK_DATASET
+    total = len(dataset)
     results: List[BenchmarkCaseResult] = []
     budget = BudgetConfig(
         max_cost_usd=0.02,
@@ -118,10 +122,19 @@ async def run_benchmark_suite(max_cases: int | None = None) -> BenchmarkSummary:
         max_escalations=2,
     )
 
-    for item in dataset:
+    for idx, item in enumerate(dataset, start=1):
         query = item["query"]
         keywords = item["expected_keywords"]
         needs_grounding = item["category"] in ("RAG Knowledge", "Tool Compute", "High-Risk Verified")
+        if on_progress:
+            await on_progress(
+                {
+                    "type": "progress",
+                    "completed": idx - 1,
+                    "total": total,
+                    "current_query": query,
+                }
+            )
 
         adapt = await executor.execute(
             InferenceRequest(query=query, mode="adaptive", budget=budget),
@@ -171,6 +184,15 @@ async def run_benchmark_suite(max_cases: int | None = None) -> BenchmarkSummary:
                 fixed_large_score=large_score,
             )
         )
+        if on_progress:
+            await on_progress(
+                {
+                    "type": "progress",
+                    "completed": idx,
+                    "total": total,
+                    "current_query": query,
+                }
+            )
 
     n = len(results)
     adapt_avg_lat = round(sum(r.adaptive_latency_ms for r in results) / n, 1)

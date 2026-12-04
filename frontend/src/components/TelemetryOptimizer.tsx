@@ -164,9 +164,9 @@ export const TelemetryOptimizer: React.FC<Props> = ({
         ) : (
           <p className="mt-4 text-base leading-relaxed text-[#F4F4F0]">
             {fastCount} of your last {totalRuns}{' '}
-            {totalRuns === 1 ? 'question was' : 'questions were'} answered by the Fast model, saving
-            about <strong className="font-mono text-[#3875F6]">{costSavedPct}%</strong> cost
-            compared to always using the large model.
+            {totalRuns === 1 ? 'question was' : 'questions were'} answered by the Fast model —{' '}
+            <strong className="font-mono text-[#3875F6]">{costSavedPct}%</strong> cheaper
+            (Estimated vs always-large).
           </p>
         )}
 
@@ -192,22 +192,22 @@ export const TelemetryOptimizer: React.FC<Props> = ({
         <section className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
           <div className="space-y-5 lg:col-span-5">
             <div className="brutal-card-blue p-5">
-              <div className="font-mono text-xs text-[#A1A1AA]">Cost saved</div>
+              <div className="font-mono text-xs text-[#A1A1AA]">Estimated vs always-large</div>
               <div className="mt-1.5 font-display text-4xl font-black text-[#F4F4F0]">
                 <span className="font-mono">{costSavedPct}%</span> cheaper
               </div>
               <p className="mt-2 text-base text-[#D4D4D8]">
-                Estimated savings compared to always using the large model.
+                Estimated cost savings compared to always using the large model.
               </p>
             </div>
 
             <div className="brutal-card p-5">
-              <div className="font-mono text-xs text-[#A1A1AA]">Time saved</div>
+              <div className="font-mono text-xs text-[#A1A1AA]">Estimated vs always-large</div>
               <div className="mt-1.5 font-display text-4xl font-black text-[#F4F4F0]">
                 <span className="font-mono">{latencySavedPct}%</span> faster
               </div>
               <p className="mt-2 text-base text-[#D4D4D8]">
-                Average wait time compared to always using the large model.
+                Estimated wait-time reduction compared to always using the large model.
               </p>
             </div>
           </div>

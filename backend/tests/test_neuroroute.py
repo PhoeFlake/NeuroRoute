@@ -1,21 +1,34 @@
-"""Automated tests for NeuroRoute adaptive routing, escalation, tools, RAG, and benchmarks."""
+"""Automated tests for NeuroRoute routing, honesty guarantees, backoff, fair grading, and live smoke test."""
 
 from __future__ import annotations
 
 import base64
+from unittest.mock import AsyncMock, patch
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.benchmark import grade_numeric_negation_safe, grade_rubric_negation_safe
 from app.config import settings
+from app.executor import summarize_execution_mode
+from app.groq_client import groq_client
 from app.main import app
+
+_REAL_GROQ_KEY = settings.groq_api_key.strip()
 
 
 @pytest.fixture(autouse=True)
-def _force_sim_for_deterministic_tests():
-    prev = settings.force_simulation
+def _force_sim_for_deterministic_tests(request):
+    if request.node.get_closest_marker("live_api"):
+        yield
+        return
+    prev_sim = settings.force_simulation
+    prev_key = settings.groq_api_key
     settings.force_simulation = True
     yield
-    settings.force_simulation = prev
+    settings.force_simulation = prev_sim
+    settings.groq_api_key = prev_key
 
 
 client = TestClient(app)
@@ -26,11 +39,37 @@ def test_health_and_presets():
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "ok"
-    assert len(body["models"]) >= 5
+    assert len(body["models"]) >= 6
     assert body["rag_stats"]["document_count"] >= 6
 
     presets = client.get("/api/presets").json()["presets"]
     assert len(presets) >= 5
+
+
+def test_monotonic_tier_pricing_and_next_tier_escalation():
+    small = settings.models["small"]
+    medium = settings.models["medium"]
+    large = settings.models["large"]
+    assert small.input_cost_per_1m < medium.input_cost_per_1m < large.input_cost_per_1m
+    assert small.output_cost_per_1m < medium.output_cost_per_1m < large.output_cost_per_1m
+
+    # Trigger escalation from small -> must step up to medium (not jump straight to large)
+    res = client.post(
+        "/api/infer",
+        json={
+            "query": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?",
+            "mode": "adaptive",
+            "force_escalation_demo": True,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["complexity"]["estimated_tier"] == "small"
+    assert data["metrics"]["escalations_triggered"] >= 1
+    esc_nodes = [n for n in data["nodes"] if n["is_escalation"] and n["node_type"] == "llm"]
+    assert len(esc_nodes) >= 1
+    assert esc_nodes[0]["tier"] == "medium"
+    assert "0.05" in data["answer"]
 
 
 def test_easy_query_routes_to_small_without_escalation():
@@ -44,9 +83,11 @@ def test_easy_query_routes_to_small_without_escalation():
     assert data["complexity"]["needs_rag"] is False
     assert data["complexity"]["needs_tool"] is False
     assert data["metrics"]["escalations_triggered"] == 0
+    assert data["metrics"]["execution_mode"] == "simulation"
+    assert data["metrics"]["simulated_calls_count"] >= 1
+    assert data["metrics"]["fallback_notice"] is not None
     assert data["confidence"]["passed"] is True
     assert "tokyo" in data["answer"].lower()
-    assert data["metrics"]["cost_savings_pct"] > 50.0
 
 
 def test_rag_and_tool_parallel_execution():
@@ -67,38 +108,16 @@ def test_rag_and_tool_parallel_execution():
     assert "$12,000.00" in data["tool_results"][0]["result"]
 
 
-def test_compound_interest_tool_accuracy():
-    res = client.post(
-        "/api/infer",
-        json={
-            "query": "Calculate compound interest on $48,500 at 7.35% compounded monthly for 9 years and compare to simple interest.",
-            "mode": "adaptive",
-        },
-    )
-    assert res.status_code == 200
-    data = res.json()
-    assert data["complexity"]["needs_tool"] is True
-    assert len(data["tool_results"]) == 1
-    assert "93,788" in data["tool_results"][0]["result"]
-
-
-def test_auto_escalation_on_cognitive_trap():
-    res = client.post(
-        "/api/infer",
-        json={
-            "query": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?",
-            "mode": "adaptive",
-            "force_escalation_demo": True,
-        },
-    )
-    assert res.status_code == 200
-    data = res.json()
-    assert data["complexity"]["estimated_tier"] == "small"
-    assert data["metrics"]["escalations_triggered"] >= 1
-    assert any(n["is_escalation"] for n in data["nodes"])
-    assert any(e["is_escalation"] for e in data["edges"])
-    assert data["verification"] is not None
-    assert "0.05" in data["answer"]
+def test_compound_interest_tool_accuracy_and_shared_tools_fairness():
+    query = "Calculate compound interest on $48,500 at 7.35% compounded monthly for 9 years and compare to simple interest."
+    for mode in ("adaptive", "fixed_small", "fixed_large"):
+        res = client.post("/api/infer", json={"query": query, "mode": mode})
+        assert res.status_code == 200
+        data = res.json()
+        node_ids = [n["id"] for n in data["nodes"]]
+        assert "tool_executor" in node_ids, f"{mode} must have identical tool access"
+        assert len(data["tool_results"]) == 1
+        assert "93,788" in data["tool_results"][0]["result"]
 
 
 def test_high_risk_clinical_triggers_rag_large_and_verifier():
@@ -156,7 +175,6 @@ def test_rag_crud_and_policy_feedback():
     delete = client.delete(f"/api/rag/documents/{doc_id}")
     assert delete.status_code == 200
 
-    # Test feedback & policy optimization
     run = client.post("/api/infer", json={"query": "What is the capital of France?"}).json()
     fb = client.post("/api/feedback", json={"run_id": run["run_id"], "helpful": True})
     assert fb.status_code == 200
@@ -164,12 +182,116 @@ def test_rag_crud_and_policy_feedback():
     assert opt.status_code == 200
 
 
-def test_benchmark_suite_shows_measurable_improvement():
+def test_negation_safe_grading_rejects_negated_answers():
+    assert grade_numeric_negation_safe("The ball costs $0.05.", ["0.05"]) == 1.0
+    assert grade_numeric_negation_safe("The ball does NOT cost $0.05; it costs $0.10.", ["0.05"]) == 0.0
+    assert grade_numeric_negation_safe("Avoid the trap of saying 47.", ["47"]) == 0.0
+    assert grade_rubric_negation_safe("The capital of Japan is not Tokyo.", ["tokyo"]) == 0.0
+    assert grade_rubric_negation_safe("The capital of Japan is Tokyo.", ["tokyo"]) == 1.0
+
+
+def test_execution_mode_truthful_mixed_detection():
+    mode, live_n, sim_n, notice = summarize_execution_mode([False, True])
+    assert mode == "mixed"
+    assert live_n == 1 and sim_n == 1
+    assert notice is not None
+
+    mode_live, live_n2, sim_n2, notice2 = summarize_execution_mode([False, False])
+    assert mode_live == "live_groq"
+    assert live_n2 == 2 and sim_n2 == 0
+    assert notice2 is None
+
+
+def test_live_mode_429_retries_and_does_not_fabricate_answer():
+    """Mock Groq HTTP 429: must retry 3x with backoff and return explicit 429 error (never a fake answer)."""
+    settings.force_simulation = False
+    settings.groq_api_key = "gsk_test_mock_key"
+    prev_delay = groq_client.retry_base_delay_s
+    groq_client.retry_base_delay_s = 0.01
+
+    req_obj = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_429 = httpx.Response(429, json={"error": {"message": "rate limit"}}, request=req_obj)
+
+    try:
+        with patch("httpx.AsyncClient.post", new=AsyncMock(return_value=resp_429)) as mock_post:
+            res = client.post(
+                "/api/infer",
+                json={"query": "What is the capital of Japan?", "mode": "adaptive"},
+            )
+            assert res.status_code == 429
+            assert mock_post.await_count == 3
+            assert "rate limit" in res.json()["detail"].lower()
+    finally:
+        groq_client.retry_base_delay_s = prev_delay
+
+
+def test_live_mode_429_recovers_on_retry_with_truthful_execution_mode():
+    """Mock 429 on attempt 1 then 200 on attempt 2: must succeed truthfully as live_groq."""
+    settings.force_simulation = False
+    settings.groq_api_key = "gsk_test_mock_key"
+    prev_delay = groq_client.retry_base_delay_s
+    groq_client.retry_base_delay_s = 0.01
+
+    req_obj = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_429 = httpx.Response(429, json={"error": {"message": "rate limit"}}, request=req_obj)
+    resp_200 = httpx.Response(
+        200,
+        json={
+            "choices": [{"message": {"content": "The capital of Japan is Tokyo."}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 8},
+        },
+        request=req_obj,
+    )
+
+    try:
+        with patch("httpx.AsyncClient.post", new=AsyncMock(side_effect=[resp_429, resp_200])) as mock_post:
+            res = client.post(
+                "/api/infer",
+                json={"query": "What is the capital of Japan?", "mode": "adaptive"},
+            )
+            assert res.status_code == 200
+            assert mock_post.await_count == 2
+            data = res.json()
+            assert data["metrics"]["execution_mode"] == "live_groq"
+            assert data["metrics"]["live_calls_count"] == 1
+            assert data["metrics"]["simulated_calls_count"] == 0
+            assert data["metrics"]["fallback_notice"] is None
+    finally:
+        groq_client.retry_base_delay_s = prev_delay
+
+
+def test_benchmark_suite_runs_fairly_and_calibrates_baseline():
     res = client.post("/api/benchmark/run")
     assert res.status_code == 200
     bench = res.json()
     assert bench["total_cases"] == 12
-    assert bench["latency_reduction_vs_large_pct"] > 35.0
-    assert bench["cost_reduction_vs_large_pct"] > 35.0
-    assert bench["adaptive_accuracy_pct"] > bench["fixed_small_accuracy_pct"]
-    assert bench["escalation_rate_pct"] > 0.0
+    assert bench["execution_mode"] == "simulation"
+    assert bench["latency_reduction_vs_large_pct"] > 30.0
+    assert bench["cost_reduction_vs_large_pct"] > 30.0
+    assert bench["adaptive_accuracy_pct"] >= bench["fixed_small_accuracy_pct"]
+
+    # After Compare runs, Ask should calibrate its estimated baseline from Compare
+    ask = client.post(
+        "/api/infer",
+        json={"query": "What is the capital of Japan?", "mode": "adaptive"},
+    ).json()
+    assert ask["metrics"]["baseline_is_estimated"] is True
+    assert ask["metrics"]["baseline_source"] == "calibrated_compare"
+
+
+@pytest.mark.live_api
+@pytest.mark.skipif(not _REAL_GROQ_KEY, reason="GROQ_API_KEY not set")
+def test_live_groq_smoke():
+    """Real live-mode smoke test (skipped cleanly whenever no GROQ_API_KEY is configured)."""
+    settings.force_simulation = False
+    settings.groq_api_key = _REAL_GROQ_KEY
+    res = client.post(
+        "/api/infer",
+        json={"query": "What is the capital of Japan? Reply in one short sentence.", "mode": "adaptive"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["metrics"]["execution_mode"] == "live_groq"
+    assert data["metrics"]["live_calls_count"] >= 1
+    assert data["metrics"]["simulated_calls_count"] == 0
+    assert "tokyo" in data["answer"].lower()

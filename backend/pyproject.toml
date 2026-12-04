@@ -32,4 +32,7 @@ packages = ["app"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "live_api: live Groq API smoke test (skipped when GROQ_API_KEY is unset)",
+]
 

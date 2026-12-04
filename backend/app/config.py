@@ -1,4 +1,4 @@
-"""Configuration and Groq model registry for NeuroRoute."""
+"""Configuration and Groq model registry for NeuroRoute (strictly monotonic tier pricing)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,10 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
+# Official pricing references verified against Groq Console / Pricing docs:
+# https://console.groq.com/docs/models and https://groq.com/pricing
+GROQ_PRICING_SOURCE = "https://console.groq.com/docs/models & https://groq.com/pricing"
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,7 @@ class ModelSpec:
     capabilities: tuple[str, ...]
     fallback_ids: tuple[str, ...] = ()
     audio_cost_per_hour: float = 0.0
+    pricing_note: str = "Groq published developer rate"
 
 
 class Settings:
@@ -40,6 +45,8 @@ class Settings:
         self.db_path: Path = BASE_DIR / "data" / "neuroroute.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
+        # Strictly monotonic cost ordering:
+        # small ($0.05/$0.08) < medium ($0.17/$0.36) < large ($0.33/$0.71)
         self.models: Dict[str, ModelSpec] = {
             "small": ModelSpec(
                 tier="small",
@@ -52,18 +59,20 @@ class Settings:
                 context_window=131072,
                 capabilities=("fast_qa", "classification", "summarization"),
                 fallback_ids=("llama-3.1-8b-instant",),
+                pricing_note="Last published Groq dev rate (moved to Enterprise pricing)",
             ),
             "medium": ModelSpec(
                 tier="medium",
-                model_id=os.getenv("NEUROROUTE_MODEL_MEDIUM", "llama-3.3-70b-versatile"),
-                display_name="Llama 3.3 70B Versatile",
+                model_id=os.getenv("NEUROROUTE_MODEL_MEDIUM", "openai/gpt-oss-20b"),
+                display_name="GPT-OSS 20B Balanced",
                 provider="Groq LPU",
-                input_cost_per_1m=0.59,
-                output_cost_per_1m=0.79,
-                avg_tps=280,
+                input_cost_per_1m=0.17,
+                output_cost_per_1m=0.36,
+                avg_tps=380,
                 context_window=131072,
                 capabilities=("rag_synthesis", "reasoning", "code", "tool_synthesis"),
-                fallback_ids=("llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"),
+                fallback_ids=("openai/gpt-oss-20b", "qwen/qwen3-32b", "llama-3.3-70b-versatile"),
+                pricing_note="Groq published developer rate",
             ),
             "large": ModelSpec(
                 tier="large",
@@ -75,19 +84,34 @@ class Settings:
                 avg_tps=210,
                 context_window=131072,
                 capabilities=("deep_reasoning", "high_risk", "complex_planning"),
-                fallback_ids=("llama-3.3-70b-versatile", "qwen/qwen3-32b", "llama-3.1-8b-instant"),
+                fallback_ids=("openai/gpt-oss-120b", "llama-3.3-70b-versatile"),
+                pricing_note="Groq published developer rate",
             ),
             "verifier": ModelSpec(
                 tier="verifier",
                 model_id=os.getenv("NEUROROUTE_MODEL_VERIFIER", "llama-3.3-70b-versatile"),
-                display_name="Cross-Model Verifier (70B)",
+                display_name="Cross-Model Verifier (Llama 70B)",
                 provider="Groq LPU",
                 input_cost_per_1m=0.59,
                 output_cost_per_1m=0.79,
                 avg_tps=280,
                 context_window=131072,
                 capabilities=("verification", "critique", "hallucination_check"),
-                fallback_ids=("llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"),
+                fallback_ids=("llama-3.3-70b-versatile", "qwen/qwen3-32b"),
+                pricing_note="Last published Groq dev rate (moved to Enterprise pricing)",
+            ),
+            "judge": ModelSpec(
+                tier="judge",
+                model_id=os.getenv("NEUROROUTE_MODEL_JUDGE", "qwen/qwen3-32b"),
+                display_name="Benchmark Rubric Judge (Qwen3 32B)",
+                provider="Groq LPU",
+                input_cost_per_1m=0.29,
+                output_cost_per_1m=0.59,
+                avg_tps=310,
+                context_window=131072,
+                capabilities=("rubric_grading", "evaluation"),
+                fallback_ids=("qwen/qwen3-32b", "llama-3.3-70b-versatile"),
+                pricing_note="Groq published developer rate (separate family from answering tiers)",
             ),
             "vision": ModelSpec(
                 tier="vision",
@@ -106,6 +130,7 @@ class Settings:
                     "meta-llama/llama-4-maverick-17b-128e-instruct",
                     "qwen/qwen3.8-27b",
                 ),
+                pricing_note="Groq published developer rate",
             ),
             "audio": ModelSpec(
                 tier="audio",
@@ -119,6 +144,7 @@ class Settings:
                 capabilities=("speech_to_text", "multilingual_audio"),
                 fallback_ids=("whisper-large-v3",),
                 audio_cost_per_hour=0.04,
+                pricing_note="Groq published developer rate",
             ),
         }
 
@@ -160,6 +186,7 @@ class Settings:
                 "avg_tps": spec.avg_tps,
                 "context_window": spec.context_window,
                 "capabilities": list(spec.capabilities),
+                "pricing_note": spec.pricing_note,
             }
             for spec in self.models.values()
         ]

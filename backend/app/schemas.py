@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 RiskLevel = Literal["low", "medium", "high"]
 NodeStatus = Literal["pending", "running", "completed", "skipped", "escalated", "failed"]
 PipelineMode = Literal["adaptive", "fixed_small", "fixed_large"]
+ExecutionMode = Literal["live_groq", "simulation", "mixed"]
 
 
 class BudgetConfig(BaseModel):
@@ -117,11 +118,16 @@ class ExecutionMetrics(BaseModel):
     total_cost_usd: float
     baseline_large_cost_usd: float
     baseline_large_latency_ms: float
+    baseline_is_estimated: bool = True
+    baseline_source: Literal["calibrated_compare", "heuristic_estimate", "measured_run"] = "heuristic_estimate"
     cost_savings_pct: float
     latency_savings_pct: float
     escalations_triggered: int
     stopping_reason: str
-    execution_mode: Literal["live_groq", "simulation"]
+    execution_mode: ExecutionMode
+    live_calls_count: int = 0
+    simulated_calls_count: int = 0
+    fallback_notice: Optional[str] = None
 
 
 class InferenceResponse(BaseModel):
@@ -194,7 +200,9 @@ class BenchmarkCaseResult(BaseModel):
 class BenchmarkSummary(BaseModel):
     benchmark_id: str
     timestamp: str
-    execution_mode: Literal["live_groq", "simulation"]
+    execution_mode: ExecutionMode
+    grading_method: str = "negation_safe_numeric_rubric"
+    judge_model: Optional[str] = None
     total_cases: int
     adaptive_avg_latency_ms: float
     fixed_small_avg_latency_ms: float

@@ -11,9 +11,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from .benchmark import BENCHMARK_DATASET, run_benchmark_suite
-from .config import settings
+from .config import GROQ_PRICING_SOURCE, settings
 from .executor import executor
-from .groq_client import groq_client
+from .groq_client import GroqAPIError, groq_client
 from .optimizer import self_optimizer
 from .rag_store import rag_store
 from .schemas import (
@@ -102,6 +102,8 @@ async def health() -> Dict:
         "execution_mode": "live_groq" if settings.is_live else "simulation",
         "has_groq_key": bool(settings.groq_api_key),
         "force_simulation": settings.force_simulation,
+        "pricing_source": GROQ_PRICING_SOURCE,
+        "calibrated_baseline": self_optimizer.get_calibrated_large_baseline(),
         "models": settings.model_registry_summary(),
         "rag_stats": rag_store.stats(),
         "policy": self_optimizer.get_policy_state().model_dump(),
@@ -134,7 +136,10 @@ async def test_groq_connection(payload: SettingsUpdateRequest) -> Dict:
 
 @app.post("/api/infer", response_model=InferenceResponse)
 async def infer(request: InferenceRequest) -> InferenceResponse:
-    return await executor.execute(request)
+    try:
+        return await executor.execute(request)
+    except GroqAPIError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 @app.post("/api/infer/stream")

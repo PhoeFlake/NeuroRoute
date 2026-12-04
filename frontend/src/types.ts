@@ -1,5 +1,6 @@
 export type PipelineMode = 'adaptive' | 'fixed_small' | 'fixed_large';
 export type NodeStatus = 'pending' | 'running' | 'completed' | 'skipped' | 'escalated' | 'failed';
+export type ExecutionMode = 'live_groq' | 'simulation' | 'mixed';
 
 export interface BudgetConfig {
   max_cost_usd: number;
@@ -107,11 +108,16 @@ export interface ExecutionMetrics {
   total_cost_usd: number;
   baseline_large_cost_usd: number;
   baseline_large_latency_ms: number;
+  baseline_is_estimated?: boolean;
+  baseline_source?: 'calibrated_compare' | 'heuristic_estimate' | 'measured_run';
   cost_savings_pct: number;
   latency_savings_pct: number;
   escalations_triggered: number;
   stopping_reason: string;
-  execution_mode: 'live_groq' | 'simulation';
+  execution_mode: ExecutionMode;
+  live_calls_count?: number;
+  simulated_calls_count?: number;
+  fallback_notice?: string | null;
 }
 
 export interface InferenceResponse {
@@ -221,7 +227,9 @@ export interface BenchmarkCaseResult {
 export interface BenchmarkSummary {
   benchmark_id: string;
   timestamp: string;
-  execution_mode: 'live_groq' | 'simulation';
+  execution_mode: ExecutionMode;
+  grading_method?: string;
+  judge_model?: string | null;
   total_cases: number;
   adaptive_avg_latency_ms: number;
   fixed_small_avg_latency_ms: number;

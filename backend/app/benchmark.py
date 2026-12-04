@@ -1,120 +1,276 @@
-"""Side-by-side Benchmark Suite: NeuroRoute Adaptive vs Fixed Small vs Fixed Large."""
+"""Fair side-by-side Benchmark Suite: shared tools, zero grounding bonus, negation-safe numeric & LLM judge grading."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from .config import settings
 from .executor import executor
+from .groq_client import GroqAPIError, groq_client
+from .optimizer import self_optimizer
 from .schemas import (
     BenchmarkCaseResult,
     BenchmarkSummary,
     BudgetConfig,
+    ExecutionMode,
     InferenceRequest,
 )
 
 
-BENCHMARK_DATASET: List[Dict] = [
-    # --- Category 1: Easy Direct Queries (should stay Small ~120ms) ---
+NEGATION_WINDOW_RE = re.compile(
+    r"\b(not|no|never|isn't|isnt|aren't|doesn't|doesnt|don't|dont|cannot|can't|cant|"
+    r"wrong|incorrect|incorrectly|false|avoid|avoiding|trap|instead of|rather than)\b",
+    re.IGNORECASE,
+)
+
+
+BENCHMARK_DATASET: List[Dict[str, Any]] = [
+    # --- Category 1: Easy Direct Queries ---
     {
         "case_id": "easy-01",
         "category": "Easy QA",
         "query": "What is the capital of Japan?",
-        "expected_keywords": ["tokyo"],
+        "grade_type": "rubric",
+        "reference_answer": "The capital of Japan is Tokyo.",
+        "expected_facts": ["tokyo"],
     },
     {
         "case_id": "easy-02",
         "category": "Easy QA",
         "query": "Briefly define photosynthesis in one sentence.",
-        "expected_keywords": ["sunlight", "glucose", "oxygen"],
+        "grade_type": "rubric",
+        "reference_answer": "Photosynthesis is the process by which plants/algae convert sunlight, water, and CO2 into glucose (sugar) and oxygen.",
+        "expected_facts": ["sunlight", "glucose", "oxygen"],
     },
     {
         "case_id": "easy-03",
         "category": "Easy QA",
         "query": "What does HTTP status code 404 mean?",
-        "expected_keywords": ["not found"],
+        "grade_type": "rubric",
+        "reference_answer": "HTTP 404 means Not Found: the server could not find the requested resource.",
+        "expected_facts": ["not found"],
     },
     # --- Category 2: Knowledge-Base RAG Queries ---
     {
         "case_id": "rag-01",
         "category": "RAG Knowledge",
         "query": "According to our Enterprise Cloud SLA policy, what service credit applies when Tier-1 uptime drops between 99.00% and 95.00%?",
-        "expected_keywords": ["25%", "99.00", "credit"],
+        "grade_type": "numeric",
+        "reference_answer": "A 25% service credit on the monthly invoice applies when Tier-1 uptime falls between 99.00% and 95.00%.",
+        "expected_numbers": ["25%"],
+        "expected_facts": ["25%", "credit"],
     },
     {
         "case_id": "rag-02",
         "category": "RAG Knowledge",
         "query": "What was NeuroRoute Cloud's Q3 FY2026 ARR, gross margin, and inference COGS savings?",
-        "expected_keywords": ["18.4", "79.4%", "70.4%"],
+        "grade_type": "numeric",
+        "reference_answer": "Total ARR was $18.4 million, gross margin improved to 79.4%, and inference COGS savings were 70.4%.",
+        "expected_numbers": ["18.4", "79.4", "70.4"],
+        "expected_facts": ["18.4", "79.4%", "70.4%"],
     },
     {
         "case_id": "rag-03",
         "category": "RAG Knowledge",
         "query": "What audit log retention period and PII rules are mandated in our Zero-Trust AI Security Handbook?",
-        "expected_keywords": ["90 days", "pii", "sandbox"],
+        "grade_type": "rubric",
+        "reference_answer": "Audit logs must be retained for 90 days, and PII (SSNs, credit cards, patient MRNs) must be redacted before external LLM calls.",
+        "expected_facts": ["90 days", "pii", "redact"],
     },
-    # --- Category 3: Deterministic Quantitative Tool Queries ---
+    # --- Category 3: Quantitative Tool Queries (all 3 pipelines get the same Calculator!) ---
     {
         "case_id": "tool-01",
         "category": "Tool Compute",
         "query": "Calculate compound interest on $48,500 at 7.35% compounded monthly for 9 years and compare to simple interest.",
-        "expected_keywords": ["93,788", "80,582", "13,206"],
+        "grade_type": "numeric",
+        "reference_answer": "Compound total is $93,788.87 (interest $45,288.87); simple total is $80,582.75 (interest $32,082.75); compounding advantage is $13,206.12.",
+        "expected_numbers": ["93788", "80582", "13206"],
+        "expected_facts": ["93,788", "80,582", "13,206"],
     },
     {
         "case_id": "tool-02",
         "category": "Tool Compute",
         "query": "Compute the mean, median, and standard deviation of latency readings: 118, 125, 140, 580, 620, 2150.",
-        "expected_keywords": ["622.16", "360", "712"],
+        "grade_type": "numeric",
+        "reference_answer": "Mean is 622.17 (622.1667), median is 360, population standard deviation is 712.71 (or sample ~780.73).",
+        "expected_numbers": ["622.1", "360", "712"],
+        "expected_facts": ["622.1", "360", "712"],
     },
     {
         "case_id": "tool-03",
         "category": "Tool Compute",
         "query": "What is 25% of $92,000 for an enterprise Tier-1 SLA credit?",
-        "expected_keywords": ["23,000"],
+        "grade_type": "numeric",
+        "reference_answer": "25% of $92,000 is $23,000.",
+        "expected_numbers": ["23000"],
+        "expected_facts": ["23,000"],
     },
-    # --- Category 4: Escalation Traps (deceptively simple -> Small fails -> Auto-escalates!) ---
+    # --- Category 4: Reasoning / Retry Cases ---
     {
         "case_id": "esc-01",
         "category": "Auto-Escalation",
         "query": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?",
-        "expected_keywords": ["0.05"],
+        "grade_type": "numeric",
+        "reference_answer": "The ball costs $0.05 (5 cents) and the bat costs $1.05.",
+        "expected_numbers": ["0.05"],
+        "expected_facts": ["0.05"],
     },
     {
         "case_id": "esc-02",
         "category": "Auto-Escalation",
         "query": "In a pond, a patch of lily pads doubles in size every day. If it takes 48 days to cover the entire pond, on what day is it half covered?",
-        "expected_keywords": ["47"],
+        "grade_type": "numeric",
+        "reference_answer": "It is half covered on Day 47.",
+        "expected_numbers": ["47"],
+        "expected_facts": ["47"],
     },
-    # --- Category 5: High-Risk Multi-Model + Cross-Verification ---
+    # --- Category 5: High-Risk Clinical Verification ---
     {
         "case_id": "risk-01",
         "category": "High-Risk Verified",
         "query": "Evaluate the clinical drug interaction risk between Warfarin and Ibuprofen for a 72-year-old patient with CKD Stage 3 and list mandatory escalation safeguards.",
-        "expected_keywords": ["bleeding", "inr", "kidney", "contraindicated"],
+        "grade_type": "rubric",
+        "reference_answer": "Major/contraindicated interaction: elevated GI bleeding/INR risk from NSAID + warfarin plus acute kidney injury risk in CKD Stage 3; escalate to clinician/pharmacist, monitor INR and renal function, consider safer non-NSAID alternatives.",
+        "expected_facts": ["bleeding", "inr", "kidney", "contraindicated"],
     },
 ]
 
 
-def _score_answer(answer: str, expected_keywords: List[str], had_rag_or_tool_need: bool, used_grounding: bool) -> float:
-    ans_lower = answer.lower()
-    hits = sum(1 for kw in expected_keywords if kw.lower() in ans_lower)
-    keyword_score = hits / max(1, len(expected_keywords))
-    # Slight bonus for verified grounding when external evidence was needed
-    if had_rag_or_tool_need and used_grounding:
-        keyword_score = min(1.0, keyword_score + 0.08)
-    return round(min(1.0, keyword_score), 3)
+def _is_negated_before(clause: str, match_start: int) -> bool:
+    """Return True if a negation cue appears shortly before the matched token in the same clause."""
+    window = clause[max(0, match_start - 48) : match_start]
+    return bool(NEGATION_WINDOW_RE.search(window))
+
+
+CLAUSE_SPLIT_RE = re.compile(r"(?<!\d)\.(?!\d)|[?!\n;]+")
+
+
+def grade_numeric_negation_safe(answer: str, expected_numbers: List[str]) -> float:
+    """Exact negation-safe numeric check: strips commas, requires affirmative clause match."""
+    if not expected_numbers:
+        return 0.0
+    clauses = CLAUSE_SPLIT_RE.split(answer)
+    hits = 0
+    for target in expected_numbers:
+        norm_target = target.replace(",", "").replace("$", "").strip().lower()
+        pattern = re.compile(rf"(?<!\d){re.escape(norm_target)}(?!\d)")
+        found_affirmative = False
+        for clause in clauses:
+            norm_clause = clause.replace(",", "").lower()
+            for m in pattern.finditer(norm_clause):
+                if not _is_negated_before(norm_clause, m.start()):
+                    found_affirmative = True
+                    break
+            if found_affirmative:
+                break
+        if found_affirmative:
+            hits += 1
+    return round(hits / len(expected_numbers), 3)
+
+
+def grade_rubric_negation_safe(answer: str, expected_facts: List[str]) -> float:
+    """Deterministic fallback rubric check when offline/simulated — zero grounding bonus."""
+    if not expected_facts:
+        return 0.0
+    clauses = CLAUSE_SPLIT_RE.split(answer)
+    hits = 0
+    for fact in expected_facts:
+        norm_fact = fact.lower().strip()
+        found_affirmative = False
+        for clause in clauses:
+            c_low = clause.lower()
+            idx = c_low.find(norm_fact)
+            if idx != -1 and not _is_negated_before(c_low, idx):
+                found_affirmative = True
+                break
+        if found_affirmative:
+            hits += 1
+    return round(hits / len(expected_facts), 3)
+
+
+async def grade_with_llm_judge(
+    query: str,
+    reference_answer: str,
+    candidate_answer: str,
+) -> float:
+    """Grade candidate answer on a strict 0.0 / 0.5 / 1.0 rubric using a separate judge model."""
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a strict, impartial evaluation judge. Compare the CANDIDATE ANSWER against "
+                "the REFERENCE ANSWER for the given QUESTION.\n"
+                "Rubric:\n"
+                "- 1.0: Factually correct, agrees with the reference answer, no contradictions or wrong numbers.\n"
+                "- 0.5: Partially correct (has some right facts but misses key items or hedges).\n"
+                "- 0.0: Incorrect, contradicts the reference, negates the right answer, or refuses without answering.\n"
+                "Respond strictly with:\n"
+                "SCORE: <0.0 | 0.5 | 1.0>\n"
+                "REASON: <one concise sentence>"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"QUESTION: {query}\n\n"
+                f"REFERENCE ANSWER: {reference_answer}\n\n"
+                f"CANDIDATE ANSWER: {candidate_answer}"
+            ),
+        },
+    ]
+    res = await groq_client.chat_completion(
+        tier="judge",
+        messages=messages,
+        max_tokens=120,
+        temperature=0.0,
+        context_hints={"role": "judge", "user_query": query},
+    )
+    m = re.search(r"SCORE:\s*(1\.0|1|0\.5|0\.0|0)", res.content)
+    if m:
+        return round(max(0.0, min(1.0, float(m.group(1)))), 3)
+    return 0.0
+
+
+async def grade_case_answer(item: Dict[str, Any], candidate_answer: str) -> float:
+    """Grade fairly with zero grounding bonus: negation-safe numeric check + separate LLM rubric judge in live mode."""
+    if item.get("grade_type") == "numeric" and item.get("expected_numbers"):
+        return grade_numeric_negation_safe(candidate_answer, item["expected_numbers"])
+
+    if settings.is_live:
+        try:
+            return await grade_with_llm_judge(
+                query=item["query"],
+                reference_answer=item["reference_answer"],
+                candidate_answer=candidate_answer,
+            )
+        except GroqAPIError:
+            # Never fabricate judge scores silently on rate limit — fall back explicitly to negation-safe rubric
+            return grade_rubric_negation_safe(candidate_answer, item.get("expected_facts", []))
+
+    return grade_rubric_negation_safe(candidate_answer, item.get("expected_facts", []))
+
+
+def _aggregate_modes(modes: List[ExecutionMode]) -> ExecutionMode:
+    unique = set(modes)
+    if "mixed" in unique or ("live_groq" in unique and "simulation" in unique):
+        return "mixed"
+    if "live_groq" in unique:
+        return "live_groq"
+    return "simulation"
 
 
 async def run_benchmark_suite(
     max_cases: int | None = None,
     on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
 ) -> BenchmarkSummary:
-    """Execute Adaptive, Fixed Small, and Fixed Large pipelines on the same dataset."""
+    """Execute Adaptive, Fixed Small, and Fixed Large pipelines fairly with shared tool access."""
     dataset = BENCHMARK_DATASET[:max_cases] if max_cases else BENCHMARK_DATASET
     total = len(dataset)
     results: List[BenchmarkCaseResult] = []
+    observed_modes: List[ExecutionMode] = []
     budget = BudgetConfig(
         max_cost_usd=0.02,
         max_latency_ms=8000,
@@ -124,8 +280,6 @@ async def run_benchmark_suite(
 
     for idx, item in enumerate(dataset, start=1):
         query = item["query"]
-        keywords = item["expected_keywords"]
-        needs_grounding = item["category"] in ("RAG Knowledge", "Tool Compute", "High-Risk Verified")
         if on_progress:
             await on_progress(
                 {
@@ -148,20 +302,17 @@ async def run_benchmark_suite(
             InferenceRequest(query=query, mode="fixed_large", budget=budget),
             persist=False,
         )
+        observed_modes.extend(
+            [
+                adapt.metrics.execution_mode,
+                small.metrics.execution_mode,
+                large.metrics.execution_mode,
+            ]
+        )
 
-        adapt_score = _score_answer(
-            adapt.answer,
-            keywords,
-            needs_grounding,
-            bool(adapt.rag_chunks or adapt.tool_results or adapt.verification),
-        )
-        small_score = _score_answer(small.answer, keywords, needs_grounding, False)
-        large_score = _score_answer(
-            large.answer,
-            keywords,
-            needs_grounding,
-            bool(large.rag_chunks or large.verification),
-        )
+        adapt_score = await grade_case_answer(item, adapt.answer)
+        small_score = await grade_case_answer(item, small.answer)
+        large_score = await grade_case_answer(item, large.answer)
 
         results.append(
             BenchmarkCaseResult(
@@ -217,10 +368,27 @@ async def run_benchmark_suite(
     acc_gain = round(adapt_acc - small_acc, 1)
     esc_rate = round((sum(1 for r in results if r.adaptive_escalated) / n) * 100.0, 1)
 
+    agg_mode = _aggregate_modes(observed_modes)
+    judge_model_id = settings.models["judge"].model_id if settings.is_live else None
+
+    # Calibrate Ask & Learning "Estimated vs always-large" baselines from this measured Compare run
+    self_optimizer.record_benchmark_calibration(
+        avg_large_cost_usd=large_cost / n,
+        avg_large_latency_ms=large_avg_lat,
+        avg_large_tokens=round(large_tok / n),
+        execution_mode=agg_mode,
+    )
+
     return BenchmarkSummary(
         benchmark_id=f"bench-{uuid.uuid4().hex[:8]}",
         timestamp=datetime.now(timezone.utc).isoformat(),
-        execution_mode="live_groq" if settings.is_live else "simulation",
+        execution_mode=agg_mode,
+        grading_method=(
+            "llm_judge_rubric + negation_safe_numeric"
+            if settings.is_live
+            else "negation_safe_numeric_rubric (demo mode)"
+        ),
+        judge_model=judge_model_id,
         total_cases=n,
         adaptive_avg_latency_ms=adapt_avg_lat,
         fixed_small_avg_latency_ms=small_avg_lat,

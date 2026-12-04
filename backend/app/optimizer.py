@@ -64,6 +64,18 @@ class SelfOptimizer:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS benchmark_calibration (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    avg_large_cost_usd REAL NOT NULL,
+                    avg_large_latency_ms REAL NOT NULL,
+                    avg_large_tokens INTEGER NOT NULL,
+                    execution_mode TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             row = conn.execute("SELECT id FROM policy_state WHERE id = 1").fetchone()
             if not row:
                 now = datetime.now(timezone.utc).isoformat()
@@ -313,6 +325,45 @@ class SelfOptimizer:
         )
         self._save_policy()
         return self.get_policy_state()
+
+    def record_benchmark_calibration(
+        self,
+        avg_large_cost_usd: float,
+        avg_large_latency_ms: float,
+        avg_large_tokens: int,
+        execution_mode: str,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO benchmark_calibration (
+                    id, avg_large_cost_usd, avg_large_latency_ms,
+                    avg_large_tokens, execution_mode, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    avg_large_cost_usd = excluded.avg_large_cost_usd,
+                    avg_large_latency_ms = excluded.avg_large_latency_ms,
+                    avg_large_tokens = excluded.avg_large_tokens,
+                    execution_mode = excluded.execution_mode,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    round(avg_large_cost_usd, 6),
+                    round(avg_large_latency_ms, 1),
+                    int(avg_large_tokens),
+                    execution_mode,
+                    now,
+                ),
+            )
+
+    def get_calibrated_large_baseline(self) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT avg_large_cost_usd, avg_large_latency_ms, avg_large_tokens, "
+                "execution_mode, updated_at FROM benchmark_calibration WHERE id = 1"
+            ).fetchone()
+        return dict(row) if row else None
 
     def clear_history(self) -> Dict[str, Any]:
         with self._connect() as conn:

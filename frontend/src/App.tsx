@@ -6,7 +6,7 @@ import { InferenceStudio } from './components/InferenceStudio';
 import { KnowledgeBase } from './components/KnowledgeBase';
 import { SettingsModal } from './components/SettingsModal';
 import { TelemetryOptimizer } from './components/TelemetryOptimizer';
-import type { HealthResponse, PolicyState, PresetItem } from './types';
+import type { ExecutionMode, HealthResponse, PolicyState, PresetItem } from './types';
 
 type Tab = 'ask' | 'compare' | 'documents' | 'learning';
 
@@ -47,8 +47,8 @@ export function App() {
     setTelemetryRefresh((n) => n + 1);
   };
 
-  const handleExecutionObserved = (execMode: 'live_groq' | 'simulation') => {
-    setObservedSimFallback(execMode === 'simulation');
+  const handleExecutionObserved = (execMode: ExecutionMode) => {
+    setObservedSimFallback(execMode !== 'live_groq');
     setTelemetryRefresh((n) => n + 1);
   };
 

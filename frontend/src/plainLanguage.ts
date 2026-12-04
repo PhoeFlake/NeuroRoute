@@ -83,15 +83,15 @@ export function buildAnswerSummaryLine(response: InferenceResponse): string {
   const latSaved = Math.round(response.metrics.latency_savings_pct);
 
   if (response.mode === 'fixed_large') {
-    return `Answered by the Powerful model in ${ms} ms for ${cost} (baseline using the large model every time).`;
+    return `Answered by the Powerful model in ${ms} ms for ${cost} (measured always-large run).`;
   }
   if (costSaved > 5 && latSaved > 5) {
-    return `Answered by the ${tier} model in ${ms} ms for ${cost} — ${costSaved}% cheaper and ${latSaved}% faster than always using the large model.`;
+    return `Answered by the ${tier} model in ${ms} ms for ${cost} — Estimated vs always-large: ${costSaved}% cheaper and ${latSaved}% faster.`;
   }
   if (costSaved > 5) {
-    return `Answered by the ${tier} model in ${ms} ms for ${cost} — ${costSaved}% cheaper than always using the large model.`;
+    return `Answered by the ${tier} model in ${ms} ms for ${cost} — Estimated vs always-large: ${costSaved}% cheaper.`;
   }
-  return `Answered by the ${tier} model in ${ms} ms for ${cost} (matched the large-model baseline because full verification was needed).`;
+  return `Answered by the ${tier} model in ${ms} ms for ${cost} (Estimated vs always-large: similar cost because full verification ran).`;
 }
 
 export function plainEdgeLabel(label?: string | null): string {

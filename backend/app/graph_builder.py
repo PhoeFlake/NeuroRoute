@@ -1,4 +1,4 @@
-"""Dynamic Computational Graph (DAG) generator & live escalation expander."""
+"""Pipeline template builder and step-up escalation graph mutator."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ def build_initial_dag(
     profile: ComplexityProfile,
     mode: PipelineMode = "adaptive",
 ) -> Tuple[List[DAGNode], List[DAGEdge]]:
-    """Generate a tailored executable DAG with stage/lane coordinates for UI rendering."""
+    """Build a pipeline graph with fair shared tool access across adaptive, fixed_small, and fixed_large."""
     nodes: List[DAGNode] = []
     edges: List[DAGEdge] = []
     edge_counter = 0
@@ -30,7 +30,6 @@ def build_initial_dag(
             )
         )
 
-    # Stage 0: Input / Audio preprocessing if needed
     prev_entry = "input_estimator"
     if profile.needs_audio:
         nodes.append(
@@ -60,8 +59,23 @@ def build_initial_dag(
     if profile.needs_audio:
         add_edge("audio_stt", "input_estimator", "transcript")
 
-    # Determine pipeline nodes by mode
+    # Fair tool access: fixed_small gets the exact same Calculator tool when tools are enabled
     if mode == "fixed_small":
+        aux_nodes: List[DAGNode] = []
+        if profile.needs_tool:
+            aux_nodes.append(
+                DAGNode(
+                    id="tool_executor",
+                    label=f"Tool: {profile.detected_tool or 'python_sandbox'}",
+                    node_type="tool",
+                    stage=est_stage + 1,
+                    lane=0,
+                )
+            )
+            nodes.append(aux_nodes[0])
+            add_edge(prev_entry, "tool_executor", "tool")
+
+        llm_stage = est_stage + (2 if aux_nodes else 1)
         llm_id = "llm_primary"
         nodes.append(
             DAGNode(
@@ -70,37 +84,54 @@ def build_initial_dag(
                 node_type="llm",
                 model_id=settings.models["small"].model_id,
                 tier="small",
-                stage=est_stage + 1,
+                stage=llm_stage,
                 lane=0,
             )
         )
-        add_edge(prev_entry, llm_id, "fixed-small")
+        if aux_nodes:
+            add_edge("tool_executor", llm_id, "evidence")
+        else:
+            add_edge(prev_entry, llm_id, "fixed-small")
+
         nodes.append(
             DAGNode(
                 id="confidence_check",
                 label="Confidence Check",
                 node_type="confidence",
-                stage=est_stage + 2,
+                stage=llm_stage + 1,
                 lane=0,
             )
         )
         add_edge(llm_id, "confidence_check")
         return nodes, edges
 
+    # Fair tool access: fixed_large gets always-on RAG + same Calculator tool + Large + Verifier
     if mode == "fixed_large":
-        # Fixed monolithic heavy baseline: always runs RAG + Large Model + Cross-Verifier
-        rag_stage = est_stage + 1
-        nodes.append(
+        aux_stage = est_stage + 1
+        aux_nodes = [
             DAGNode(
                 id="rag_retriever",
                 label="Hybrid Vector RAG",
                 node_type="rag",
-                stage=rag_stage,
+                stage=aux_stage,
                 lane=0,
             )
-        )
-        add_edge(prev_entry, "rag_retriever", "always-rag")
+        ]
+        if profile.needs_tool:
+            aux_nodes.append(
+                DAGNode(
+                    id="tool_executor",
+                    label=f"Tool: {profile.detected_tool or 'python_sandbox'}",
+                    node_type="tool",
+                    stage=aux_stage,
+                    lane=1,
+                )
+            )
+        for aux in aux_nodes:
+            nodes.append(aux)
+            add_edge(prev_entry, aux.id, aux.node_type)
 
+        llm_stage = aux_stage + 1
         nodes.append(
             DAGNode(
                 id="llm_primary",
@@ -108,11 +139,12 @@ def build_initial_dag(
                 node_type="llm",
                 model_id=settings.models["large"].model_id,
                 tier="large",
-                stage=rag_stage + 1,
+                stage=llm_stage,
                 lane=0,
             )
         )
-        add_edge("rag_retriever", "llm_primary", "context")
+        for aux in aux_nodes:
+            add_edge(aux.id, "llm_primary", "context")
 
         nodes.append(
             DAGNode(
@@ -121,7 +153,7 @@ def build_initial_dag(
                 node_type="verifier",
                 model_id=settings.models["verifier"].model_id,
                 tier="verifier",
-                stage=rag_stage + 2,
+                stage=llm_stage + 1,
                 lane=0,
             )
         )
@@ -132,15 +164,15 @@ def build_initial_dag(
                 id="confidence_check",
                 label="Confidence Check",
                 node_type="confidence",
-                stage=rag_stage + 3,
+                stage=llm_stage + 2,
                 lane=0,
             )
         )
         add_edge("cross_verifier", "confidence_check")
         return nodes, edges
 
-    # Adaptive Mode: build parallel context/tool/vision branches only when needed!
-    aux_nodes: List[DAGNode] = []
+    # Adaptive Mode: build context/tool/vision branches only when triggered
+    aux_nodes = []
     if profile.needs_vision:
         aux_nodes.append(
             DAGNode(
@@ -237,8 +269,9 @@ def append_escalation_nodes(
     target_tier: str,
     add_verifier: bool,
     step_index: int,
+    source_node_id: str = "confidence_check",
 ) -> Tuple[str, str | None]:
-    """Dynamically mutate the DAG when Confidence Check triggers automatic escalation."""
+    """Append next-tier escalation node(s) when Confidence Check triggers a retry."""
     max_stage = max(n.stage for n in nodes)
     esc_llm_id = f"llm_escalated_{step_index}"
     spec = settings.models[target_tier]
@@ -257,9 +290,9 @@ def append_escalation_nodes(
     edges.append(
         DAGEdge(
             id=f"e-esc-{step_index}-llm",
-            source="confidence_check",
+            source=source_node_id,
             target=esc_llm_id,
-            label="low-confidence escalate",
+            label=f"escalate:{target_tier}",
             is_escalation=True,
         )
     )

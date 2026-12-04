@@ -1,4 +1,4 @@
-"""Groq LPU async inference client with automatic fallback and realistic simulation mode."""
+"""Groq LPU async inference client with exponential backoff, truthful errors, and explicit simulation mode."""
 
 from __future__ import annotations
 
@@ -12,6 +12,16 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from .config import settings
+
+
+class GroqAPIError(RuntimeError):
+    """Explicit error raised when live Groq inference fails after retries (never silently fabricated)."""
+
+    def __init__(self, message: str, status_code: int = 502, attempts: int = 1) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+        self.attempts = attempts
 
 
 @dataclass
@@ -32,12 +42,24 @@ class GroqInferenceClient:
 
     def __init__(self) -> None:
         self._available_models_cache: Optional[set[str]] = None
+        self.max_retries: int = 3
+        self.retry_base_delay_s: float = 0.6
 
     def _headers(self) -> Dict[str, str]:
         return {
             "Authorization": f"Bearer {settings.groq_api_key}",
             "Content-Type": "application/json",
         }
+
+    def _backoff_seconds(self, attempt_index: int, retry_after_header: Optional[str] = None) -> float:
+        if retry_after_header:
+            try:
+                val = float(retry_after_header)
+                if val > 0:
+                    return min(val, 4.0)
+            except ValueError:
+                pass
+        return self.retry_base_delay_s * (2 ** attempt_index)
 
     async def list_live_models(self) -> List[str]:
         if not settings.is_live:
@@ -133,61 +155,113 @@ class GroqInferenceClient:
             return await self._simulate_chat(tier, messages, max_tokens, context_hints or {})
 
         candidates = self._resolve_model_candidates(tier)
-        last_error: Optional[Exception] = None
+        last_error: Optional[GroqAPIError] = None
 
         async with httpx.AsyncClient(timeout=45.0) as client:
-            for model_id in candidates:
+            for model_idx, model_id in enumerate(candidates):
                 payload: Dict[str, Any] = {
                     "model": model_id,
                     "messages": messages,
                     "max_tokens": max_tokens,
                     "temperature": temperature,
                 }
-                t0 = time.perf_counter()
-                try:
-                    resp = await client.post(
-                        f"{settings.groq_base_url}/chat/completions",
-                        headers=self._headers(),
-                        json=payload,
-                    )
-                    if resp.status_code in (400, 404) and len(candidates) > 1:
-                        last_error = RuntimeError(f"{model_id}: {resp.text[:200]}")
-                        continue
-                    resp.raise_for_status()
-                    data = resp.json()
-                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                    choice = data["choices"][0]
-                    content = (choice["message"].get("content") or "").strip()
-                    # Strip hidden <think>...</think> blocks if a reasoning model emits them
-                    content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
-                    usage = data.get("usage", {})
-                    prompt_tokens = int(usage.get("prompt_tokens", self._approx_tokens(messages)))
-                    completion_tokens = int(
-                        usage.get("completion_tokens", max(1, len(content.split()) * 1.3))
-                    )
-                    cost_usd = settings.estimate_cost_usd(tier, prompt_tokens, completion_tokens)
-                    return LLMCallResult(
-                        content=content,
-                        model_id=model_id,
-                        prompt_tokens=prompt_tokens,
-                        completion_tokens=completion_tokens,
-                        latency_ms=latency_ms,
-                        cost_usd=cost_usd,
-                        simulated=False,
-                        finish_reason=choice.get("finish_reason", "stop"),
-                    )
-                except Exception as exc:
-                    last_error = exc
-                    continue
+                for attempt in range(self.max_retries):
+                    t0 = time.perf_counter()
+                    try:
+                        resp = await client.post(
+                            f"{settings.groq_base_url}/chat/completions",
+                            headers=self._headers(),
+                            json=payload,
+                        )
+                        if resp.status_code in (401, 403):
+                            raise GroqAPIError(
+                                "Groq rejected your API key (HTTP 401). Check Connection settings.",
+                                status_code=resp.status_code,
+                                attempts=attempt + 1,
+                            )
+                        if resp.status_code in (400, 404):
+                            # Model may be unavailable on this account; try next fallback model ID
+                            last_error = GroqAPIError(
+                                f"Groq model {model_id} rejected request (HTTP {resp.status_code}).",
+                                status_code=resp.status_code,
+                                attempts=attempt + 1,
+                            )
+                            if model_idx < len(candidates) - 1:
+                                break
+                            raise last_error
+                        if resp.status_code == 429 or resp.status_code >= 500:
+                            status = resp.status_code
+                            last_error = GroqAPIError(
+                                (
+                                    f"Groq rate limit reached after {attempt + 1} attempts (HTTP 429). "
+                                    "Wait a moment and try again, or switch to Demo mode."
+                                    if status == 429
+                                    else f"Groq server error after {attempt + 1} attempts (HTTP {status}). Please try again."
+                                ),
+                                status_code=status,
+                                attempts=attempt + 1,
+                            )
+                            if attempt < self.max_retries - 1:
+                                delay = self._backoff_seconds(
+                                    attempt, resp.headers.get("retry-after")
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+                            raise last_error
 
-        # Graceful degradation if API rate-limited or unreachable
-        fallback = await self._simulate_chat(tier, messages, max_tokens, context_hints or {})
-        fallback.content = (
-            f"{fallback.content}\n\n"
-            f"*(Note: Live Groq request encountered an error: {str(last_error)[:120]}; "
-            f"served via graceful fallback.)*"
+                        resp.raise_for_status()
+                        data = resp.json()
+                        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                        choice = data["choices"][0]
+                        content = (choice["message"].get("content") or "").strip()
+                        content = re.sub(
+                            r"<think>.*?</think>", "", content, flags=re.DOTALL
+                        ).strip()
+                        usage = data.get("usage", {})
+                        prompt_tokens = int(
+                            usage.get("prompt_tokens", self._approx_tokens(messages))
+                        )
+                        completion_tokens = int(
+                            usage.get("completion_tokens", max(1, len(content.split()) * 1.3))
+                        )
+                        cost_usd = settings.estimate_cost_usd(
+                            tier, prompt_tokens, completion_tokens
+                        )
+                        return LLMCallResult(
+                            content=content,
+                            model_id=model_id,
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=completion_tokens,
+                            latency_ms=latency_ms,
+                            cost_usd=cost_usd,
+                            simulated=False,
+                            finish_reason=choice.get("finish_reason", "stop"),
+                        )
+                    except GroqAPIError:
+                        raise
+                    except (httpx.TimeoutException, httpx.TransportError) as exc:
+                        last_error = GroqAPIError(
+                            f"Groq request timed out or failed to connect after {attempt + 1} attempts.",
+                            status_code=504,
+                            attempts=attempt + 1,
+                        )
+                        if attempt < self.max_retries - 1:
+                            await asyncio.sleep(self._backoff_seconds(attempt))
+                            continue
+                        raise last_error from exc
+                    except Exception as exc:
+                        raise GroqAPIError(
+                            f"Unexpected Groq API failure: {str(exc)[:140]}",
+                            status_code=502,
+                            attempts=attempt + 1,
+                        ) from exc
+
+        # Live mode must NEVER fabricate a simulated answer
+        raise last_error or GroqAPIError(
+            "Live Groq inference failed across all configured models.",
+            status_code=502,
+            attempts=self.max_retries,
         )
-        return fallback
 
     async def vision_completion(
         self,
@@ -254,41 +328,69 @@ class GroqInferenceClient:
             )
 
         candidates = self._resolve_model_candidates("audio")
-        t0 = time.perf_counter()
+        last_error: Optional[GroqAPIError] = None
         async with httpx.AsyncClient(timeout=45.0) as client:
-            for model_id in candidates:
-                try:
-                    files = {"file": (filename, audio_bytes, "application/octet-stream")}
-                    data = {"model": model_id, "response_format": "json"}
-                    resp = await client.post(
-                        f"{settings.groq_base_url}/audio/transcriptions",
-                        headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                        files=files,
-                        data=data,
-                    )
-                    resp.raise_for_status()
-                    text = resp.json().get("text", "").strip()
-                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                    return LLMCallResult(
-                        content=text,
-                        model_id=model_id,
-                        prompt_tokens=0,
-                        completion_tokens=max(1, int(len(text.split()) * 1.3)),
-                        latency_ms=latency_ms,
-                        cost_usd=settings.estimate_cost_usd("audio", audio_seconds=est_seconds),
-                        simulated=False,
-                    )
-                except Exception:
-                    continue
+            for model_idx, model_id in enumerate(candidates):
+                for attempt in range(self.max_retries):
+                    t0 = time.perf_counter()
+                    try:
+                        files = {"file": (filename, audio_bytes, "application/octet-stream")}
+                        data = {"model": model_id, "response_format": "json"}
+                        resp = await client.post(
+                            f"{settings.groq_base_url}/audio/transcriptions",
+                            headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                            files=files,
+                            data=data,
+                        )
+                        if resp.status_code in (401, 403):
+                            raise GroqAPIError(
+                                "Groq rejected your API key during audio transcription (HTTP 401).",
+                                status_code=resp.status_code,
+                                attempts=attempt + 1,
+                            )
+                        if resp.status_code in (400, 404) and model_idx < len(candidates) - 1:
+                            break
+                        if resp.status_code == 429 or resp.status_code >= 500:
+                            last_error = GroqAPIError(
+                                f"Groq audio transcription failed (HTTP {resp.status_code}) after {attempt + 1} attempts.",
+                                status_code=resp.status_code,
+                                attempts=attempt + 1,
+                            )
+                            if attempt < self.max_retries - 1:
+                                await asyncio.sleep(
+                                    self._backoff_seconds(attempt, resp.headers.get("retry-after"))
+                                )
+                                continue
+                            raise last_error
+                        resp.raise_for_status()
+                        text = resp.json().get("text", "").strip()
+                        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                        return LLMCallResult(
+                            content=text,
+                            model_id=model_id,
+                            prompt_tokens=0,
+                            completion_tokens=max(1, int(len(text.split()) * 1.3)),
+                            latency_ms=latency_ms,
+                            cost_usd=settings.estimate_cost_usd("audio", audio_seconds=est_seconds),
+                            simulated=False,
+                        )
+                    except GroqAPIError:
+                        raise
+                    except (httpx.TimeoutException, httpx.TransportError) as exc:
+                        last_error = GroqAPIError(
+                            f"Groq audio transcription timed out after {attempt + 1} attempts.",
+                            status_code=504,
+                            attempts=attempt + 1,
+                        )
+                        if attempt < self.max_retries - 1:
+                            await asyncio.sleep(self._backoff_seconds(attempt))
+                            continue
+                        raise last_error from exc
 
-        return LLMCallResult(
-            content="[Audio uploaded; transcription fallback engaged]",
-            model_id=settings.models["audio"].model_id,
-            prompt_tokens=0,
-            completion_tokens=10,
-            latency_ms=210.0,
-            cost_usd=settings.estimate_cost_usd("audio", audio_seconds=est_seconds),
-            simulated=True,
+        raise last_error or GroqAPIError(
+            "Audio transcription failed in live Groq mode.",
+            status_code=502,
+            attempts=self.max_retries,
         )
 
     @staticmethod
@@ -312,13 +414,12 @@ class GroqInferenceClient:
         latency_ms = round((time.perf_counter() - t0) * 1000.0 + 310.0, 1)
         size_kb = max(1, (b64_len * 3) // 4 // 1024)
         content = (
-            f"[Visual Extraction — {size_kb} KB image processed via Llama 4 Scout Vision]\n"
+            f"[Simulated Visual Extraction — {size_kb} KB image]\n"
             f"- Detected structured visual context aligned with query: '{prompt[:90]}'\n"
-            f"- Key regions parsed: layout hierarchy, quantitative labels, and textual callouts.\n"
-            f"- Ready for downstream reasoning synthesis."
+            f"- Key regions parsed: layout hierarchy, quantitative labels, and textual callouts."
         )
         prompt_tokens = 320 + len(prompt) // 4
-        completion_tokens = 62
+        completion_tokens = 55
         return LLMCallResult(
             content=content,
             model_id=settings.models["vision"].model_id,
@@ -336,7 +437,7 @@ class GroqInferenceClient:
         max_tokens: int,
         hints: Dict[str, Any],
     ) -> LLMCallResult:
-        """Deterministic, realistic simulation of Groq LPU tiers when offline/no key."""
+        """Deterministic simulation used ONLY in Demo mode (never silently on live API errors)."""
         query = (hints.get("user_query") or "").strip()
         if not query:
             for msg in reversed(messages):
@@ -349,15 +450,15 @@ class GroqInferenceClient:
         is_verifier = tier == "verifier" or hints.get("role") == "verifier"
         is_escalation_trap = bool(hints.get("is_escalation_trap"))
 
-        # Realistic LPU latencies matching Groq speeds (scaled down slightly for snappy UX)
         base_latency_map = {
             "small": 115.0,
-            "medium": 420.0,
+            "medium": 340.0,
             "large": 880.0,
             "verifier": 540.0,
+            "judge": 260.0,
             "vision": 390.0,
         }
-        await asyncio.sleep(min(0.22, base_latency_map.get(tier, 250.0) / 3000.0))
+        await asyncio.sleep(min(0.18, base_latency_map.get(tier, 250.0) / 3500.0))
 
         if is_verifier:
             draft = hints.get("draft_answer", "")
@@ -367,7 +468,7 @@ class GroqInferenceClient:
             if has_rag:
                 checks.append("grounded against retrieved knowledge-base citations")
             if has_tool:
-                checks.append("arithmetically verified against sandboxed Python tool output")
+                checks.append("arithmetically verified against calculator tool output")
             if not checks:
                 checks.append("cross-checked for logical consistency, edge cases, and safety")
 
@@ -375,24 +476,22 @@ class GroqInferenceClient:
                 verdict_text = (
                     "VERDICT: VERIFIED\n"
                     "CONFIDENCE: 0.94\n"
-                    "CRITIQUE: Confirmed major NSAID-anticoagulant bleeding interaction (CYP2C9 / "
-                    "platelet inhibition + GI mucosal injury) compounded by CKD Stage 3 nephrotoxicity. "
-                    "Escalation to clinician/pharmacist and safer analgesic evaluation properly noted.\n"
+                    "CRITIQUE: Confirmed major NSAID-anticoagulant bleeding interaction compounded "
+                    "by CKD Stage 3 nephrotoxicity. Escalation to clinician and safer analgesic noted.\n"
                     f"FINAL_ANSWER: {draft}"
                 )
             elif "bat" in q_lower and "ball" in q_lower:
                 verdict_text = (
                     "VERDICT: VERIFIED\n"
                     "CONFIDENCE: 0.97\n"
-                    "CRITIQUE: Verified algebraic solution: x + (x + 1.00) = 1.10 => 2x = 0.10 => x = $0.05. "
-                    "The intuitive $0.10 trap was correctly avoided.\n"
+                    "CRITIQUE: Verified algebraic solution: x + (x + 1.00) = 1.10 => x = $0.05.\n"
                     f"FINAL_ANSWER: {draft}"
                 )
             else:
                 verdict_text = (
                     "VERDICT: VERIFIED\n"
                     "CONFIDENCE: 0.93\n"
-                    f"CRITIQUE: Independent 70B verification passed — answer is {', '.join(checks)}.\n"
+                    f"CRITIQUE: Independent verification passed — answer is {', '.join(checks)}.\n"
                     f"FINAL_ANSWER: {draft}"
                 )
             prompt_tokens = self._approx_tokens(messages)
@@ -407,7 +506,6 @@ class GroqInferenceClient:
                 simulated=True,
             )
 
-        # Simulate small model uncertainty on known cognitive/escalation traps or high-risk prompts
         if tier == "small" and (
             is_escalation_trap
             or ("bat" in q_lower and "ball" in q_lower)
@@ -432,7 +530,6 @@ class GroqInferenceClient:
                 simulated=True,
             )
 
-        # Build rich, accurate domain responses using tool results and RAG chunks
         parts: List[str] = []
 
         if "capital of japan" in q_lower:
@@ -452,31 +549,26 @@ class GroqInferenceClient:
             parts.append(
                 "The **ball costs $0.05** and the **bat costs $1.05**.\n\n"
                 "**Algebraic proof:**\n"
-                "- Let the ball cost $x$, so the bat costs $x + \\$1.00$.\n"
-                "- Total: $x + (x + 1.00) = 1.10 \\Rightarrow 2x = 0.10 \\Rightarrow x = \\$0.05$.\n"
-                "- Check: $\\$1.05 - \\$0.05 = \\$1.00$ difference and $\\$1.05 + \\$0.05 = \\$1.10$ total (avoiding the classic $0.10 cognitive-reflection trap)."
+                "- Let the ball cost x, so the bat costs x + $1.00.\n"
+                "- Total: x + (x + 1.00) = 1.10 -> 2x = 0.10 -> x = $0.05.\n"
+                "- Check: $1.05 - $0.05 = $1.00 difference and $1.05 + $0.05 = $1.10 total."
             )
         elif "lilies" in q_lower or "lily pad" in q_lower:
             parts.append(
                 "The pond is half-covered on **Day 47**.\n\n"
-                "Because the patch doubles in area every single day, working backward one day from full coverage on Day 48 means it covered exactly half the lake on **Day 47**."
+                "Because the patch doubles in area every day, working backward one day from full coverage on Day 48 means it covered half the lake on **Day 47**."
             )
         elif "monty hall" in q_lower:
             parts.append(
-                "You should **always switch doors** — switching raises your win probability from **1/3 (33.3%) to 2/3 (66.7%)**.\n\n"
-                "Your initial pick has a 2/3 chance of hiding a goat; because the host deliberately reveals another goat door, switching converts every initial goat pick into a win."
+                "You should **always switch doors** — switching raises your win probability from **1/3 (33.3%) to 2/3 (66.7%)**."
             )
         elif "warfarin" in q_lower and "ibuprofen" in q_lower:
             parts.append(
                 "### High-Risk Clinical Interaction Assessment: Warfarin + Ibuprofen in CKD Stage 3\n\n"
                 "**Severity:** **CONTRAINDICATED / MAJOR INTERACTION** — concurrent use should be avoided.\n\n"
-                "1. **Hemorrhagic Risk (Dual Mechanism):** Ibuprofen inhibits platelet COX-1 aggregation, erodes gastric mucosa, and can displace/inhibit hepatic clearance of warfarin (CYP2C9), sharply elevating GI and intracranial bleeding risk (INR destabilization).\n"
-                "2. **Renal Risk (CKD Stage 3, eGFR 30–59 mL/min/1.73m²):** NSAIDs inhibit prostaglandin-mediated afferent arteriolar vasodilation, risking acute-on-chronic kidney injury (AKI), hyperkalemia, and fluid retention.\n"
-                "3. **Recommended Clinical Escalation Safeguards:**\n"
-                "   - Escalate immediately to prescribing physician / clinical pharmacist before dispensing.\n"
-                "   - Consider renal-safe, non-NSAID alternatives (e.g., low-dose acetaminophen ≤ 2 g/day with INR monitoring, or topical therapy) if approved by the clinician.\n"
-                "   - Monitor baseline & follow-up **INR**, **serum creatinine/eGFR**, and GI bleeding symptoms.\n"
-                "   - *Disclaimer: Decision-support summary only; not a substitute for licensed clinical judgment.*"
+                "1. **Hemorrhagic Risk:** Ibuprofen inhibits platelet COX-1 aggregation, erodes gastric mucosa, and interferes with warfarin clearance, sharply elevating GI bleeding risk and destabilizing INR.\n"
+                "2. **Renal Risk (CKD Stage 3):** NSAIDs impair renal prostaglandin vasodilation, risking acute kidney injury (AKI) and hyperkalemia.\n"
+                "3. **Recommended Clinical Safeguards:** Escalate immediately to the prescribing clinician/pharmacist, monitor INR and serum creatinine/eGFR, and consider safer non-NSAID alternatives."
             )
         else:
             if rag_chunks:
@@ -490,7 +582,7 @@ class GroqInferenceClient:
                 )
             if tool_results:
                 tool_lines = "\n".join(
-                    f"- **{t['tool_name']}** (`{t['expression']}`) → **`{t['result']}`**"
+                    f"- **{t['tool_name']}** (`{t['expression']}`) -> **`{t['result']}`**"
                     for t in tool_results
                 )
                 parts.append(f"### Verified Tool Computation\n{tool_lines}")
@@ -499,19 +591,16 @@ class GroqInferenceClient:
             if not parts:
                 if tier == "small":
                     parts.append(
-                        f"Direct answer for your request: **{query[:120]}** — processed via the fast "
-                        f"Llama 3.1 8B tier with minimal compute overhead."
+                        f"Direct answer for your request: **{query[:120]}** — processed via the Fast tier."
                     )
                 else:
                     parts.append(
                         f"### Structured Analysis ({settings.models[tier].display_name})\n\n"
                         f"Analyzed request: *{query[:160]}*\n\n"
-                        "1. **Core Assessment:** Decomposed multi-factor constraints and evaluated trade-offs across latency, reliability, and risk.\n"
-                        "2. **Actionable Recommendation:** Apply phased rollout with quantitative guardrails, automated validation checks, and explicit fallback thresholds.\n"
-                        "3. **Risk Controls:** Monitor tail latency, accuracy drift, and cost ceiling per request."
+                        "1. Decomposed constraints across latency, reliability, and risk.\n"
+                        "2. Applied validation checks and explicit fallback thresholds."
                     )
 
-        # Append RAG/Tool synthesis if both exist alongside a custom answer
         if rag_chunks and not any("retrieved knowledge-base" in p for p in parts):
             citations = " | ".join(
                 f"`{c['title']}` (sim={c['similarity']:.2f})" for c in rag_chunks[:2]

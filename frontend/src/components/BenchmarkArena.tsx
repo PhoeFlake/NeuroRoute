@@ -11,10 +11,10 @@ import {
 } from 'recharts';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Loader2 } from 'lucide-react';
 import { streamBenchmark } from '../api';
-import type { BenchmarkSummary } from '../types';
+import type { BenchmarkSummary, ExecutionMode } from '../types';
 
 interface Props {
-  onModeObserved?: (mode: 'live_groq' | 'simulation') => void;
+  onModeObserved?: (mode: ExecutionMode) => void;
 }
 
 export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
@@ -197,9 +197,22 @@ export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
               </div>
             </div>
 
+            {summary.execution_mode !== 'live_groq' && (
+              <div className="flex items-center gap-3 rounded-[5px] border-[1.5px] border-[#FF5436] bg-[#FF5436]/15 px-4 py-3 text-base text-[#F4F4F0]">
+                <AlertTriangle className="h-5 w-5 shrink-0 text-[#FF5436]" />
+                <span>
+                  {summary.execution_mode === 'mixed'
+                    ? 'Mixed run: some calls in this comparison used simulation.'
+                    : 'Demo mode comparison: results below came from the local simulator, not live Groq.'}
+                </span>
+              </div>
+            )}
+
             <p className="text-sm text-[#A1A1AA]">
-              How accuracy is judged: each answer is checked for the key expected facts in that
-              sample question (such as the right number or policy rule).
+              How accuracy is judged: numeric answers use a negation-safe exact check, and open
+              questions are graded against a rubric by a separate judge model
+              {summary.judge_model ? ` (${summary.judge_model})` : ''} with identical Calculator
+              access across all three setups.
             </p>
           </section>
 

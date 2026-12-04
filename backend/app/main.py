@@ -204,6 +204,23 @@ async def get_telemetry(limit: int = 25) -> Dict:
     return self_optimizer.get_telemetry_summary(limit=limit)
 
 
+@app.get("/api/orchestration/workers")
+async def list_orchestration_workers() -> Dict:
+    from .orchestration import orchestration_runner
+
+    specs = orchestration_runner.registry.list_specs(include_disabled=True)
+    return {
+        "planner_tier": orchestration_runner.planner.planner_tier,
+        "planner_model": settings.models[orchestration_runner.planner.planner_tier].model_id,
+        "workers": [s.model_dump() for s in specs],
+    }
+
+
+@app.get("/api/orchestration/telemetry")
+async def get_orchestration_telemetry(limit: int = 200) -> Dict:
+    return self_optimizer.get_orchestration_telemetry(limit=limit)
+
+
 @app.delete("/api/telemetry/history")
 async def clear_telemetry_history() -> Dict:
     return self_optimizer.clear_history()

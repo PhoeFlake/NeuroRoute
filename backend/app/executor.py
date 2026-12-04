@@ -211,6 +211,16 @@ class NeuroRouteExecutor:
         on_event: Optional[EventCallback] = None,
         persist: bool = True,
     ) -> InferenceResponse:
+        if request.mode in ("orchestrated_auto", "orchestrated_forced"):
+            from .orchestration import orchestration_runner
+
+            return await orchestration_runner.execute(
+                request=request,
+                fallback_executor=self,
+                on_event=on_event,
+                persist=persist,
+            )
+
         run_id = f"nr-{uuid.uuid4().hex[:10]}"
         timestamp = datetime.now(timezone.utc).isoformat()
         effective_query = request.query.strip()

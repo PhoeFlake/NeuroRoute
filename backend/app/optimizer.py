@@ -83,6 +83,48 @@ class SelfOptimizer:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS planner_runs (
+                    run_id TEXT PRIMARY KEY,
+                    timestamp TEXT NOT NULL,
+                    planner_model TEXT NOT NULL,
+                    planner_tier TEXT NOT NULL,
+                    json_mode_used INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL,
+                    first_try_valid INTEGER NOT NULL,
+                    repaired INTEGER NOT NULL,
+                    fell_back INTEGER NOT NULL,
+                    subtask_count INTEGER NOT NULL,
+                    cost_usd REAL NOT NULL,
+                    latency_ms REAL NOT NULL,
+                    prompt_tokens INTEGER NOT NULL,
+                    completion_tokens INTEGER NOT NULL,
+                    error_reason TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS worker_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    subtask_id TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    worker_name TEXT NOT NULL,
+                    tier TEXT NOT NULL,
+                    model_id TEXT,
+                    status TEXT NOT NULL,
+                    success INTEGER NOT NULL,
+                    latency_ms REAL NOT NULL,
+                    prompt_tokens INTEGER NOT NULL,
+                    completion_tokens INTEGER NOT NULL,
+                    cost_usd REAL NOT NULL,
+                    attempt INTEGER NOT NULL,
+                    error_message TEXT
+                )
+                """
+            )
             row = conn.execute("SELECT id FROM policy_state WHERE id = 1").fetchone()
             if not row:
                 now = datetime.now(timezone.utc).isoformat()
@@ -383,6 +425,8 @@ class SelfOptimizer:
     def clear_history(self) -> Dict[str, Any]:
         with self._connect() as conn:
             conn.execute("DELETE FROM inference_runs")
+            conn.execute("DELETE FROM planner_runs")
+            conn.execute("DELETE FROM worker_runs")
         self.adaptation_log.append(
             {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -481,6 +525,145 @@ class SelfOptimizer:
             "tier_distribution": tier_dist,
             "recent_runs": [dict(r) for r in rows],
             "policy": self.get_policy_state(limit=limit).model_dump(),
+        }
+
+
+    def record_planner_run(self, run_id: str, outcome: Any) -> None:
+        """Persist planner valid/repair/fallback metrics (skipped when frozen)."""
+        if self.frozen:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        subtask_count = len(outcome.plan.subtasks) if outcome.plan else 0
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO planner_runs (
+                    run_id, timestamp, planner_model, planner_tier, json_mode_used,
+                    attempts, first_try_valid, repaired, fell_back, subtask_count,
+                    cost_usd, latency_ms, prompt_tokens, completion_tokens, error_reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    now,
+                    outcome.planner_model,
+                    outcome.planner_tier,
+                    1 if outcome.json_mode_used else 0,
+                    int(outcome.attempts),
+                    1 if outcome.first_try_valid else 0,
+                    1 if outcome.repaired else 0,
+                    1 if outcome.fell_back else 0,
+                    subtask_count,
+                    round(float(outcome.cost_usd), 6),
+                    round(float(outcome.latency_ms), 2),
+                    int(outcome.prompt_tokens),
+                    int(outcome.completion_tokens),
+                    outcome.error_reason,
+                ),
+            )
+
+    def record_worker_run(self, run_id: str, result: Any) -> None:
+        """Persist per-worker, per-tier success and cost metrics (skipped when frozen)."""
+        if self.frozen:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO worker_runs (
+                    run_id, subtask_id, timestamp, worker_name, tier, model_id,
+                    status, success, latency_ms, prompt_tokens, completion_tokens,
+                    cost_usd, attempt, error_message
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    result.subtask_id,
+                    now,
+                    result.worker_name,
+                    result.tier,
+                    result.model_id,
+                    result.status,
+                    1 if result.success else 0,
+                    round(float(result.latency_ms), 2),
+                    int(result.prompt_tokens),
+                    int(result.completion_tokens),
+                    round(float(result.cost_usd), 6),
+                    int(result.attempt),
+                    result.error,
+                ),
+            )
+
+    def get_orchestration_telemetry(self, limit: int = 200) -> Dict[str, Any]:
+        """Return planner valid/repair/fallback rates and per-worker, per-tier success & cost."""
+        with self._connect() as conn:
+            p_rows = conn.execute(
+                """
+                SELECT planner_model, planner_tier, json_mode_used, attempts,
+                       first_try_valid, repaired, fell_back, cost_usd, latency_ms
+                FROM planner_runs
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            w_rows = conn.execute(
+                """
+                SELECT worker_name, tier,
+                       COUNT(*) AS runs,
+                       SUM(success) AS successes,
+                       SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failures,
+                       SUM(cost_usd) AS total_cost_usd,
+                       AVG(cost_usd) AS avg_cost_usd,
+                       AVG(latency_ms) AS avg_latency_ms
+                FROM worker_runs
+                GROUP BY worker_name, tier
+                ORDER BY worker_name ASC, tier ASC
+                """
+            ).fetchall()
+
+        p_total = len(p_rows)
+        first_valid = sum(int(r["first_try_valid"]) for r in p_rows)
+        repaired = sum(int(r["repaired"]) for r in p_rows)
+        fell_back = sum(int(r["fell_back"]) for r in p_rows)
+        valid_total = p_total - fell_back
+        p_avg_cost = (
+            sum(float(r["cost_usd"]) for r in p_rows) / p_total if p_total else 0.0
+        )
+        p_avg_lat = (
+            sum(float(r["latency_ms"]) for r in p_rows) / p_total if p_total else 0.0
+        )
+
+        per_worker_tier: List[Dict[str, Any]] = []
+        for r in w_rows:
+            runs = int(r["runs"])
+            succ = int(r["successes"] or 0)
+            fail = int(r["failures"] or 0)
+            per_worker_tier.append(
+                {
+                    "worker_name": str(r["worker_name"]),
+                    "tier": str(r["tier"]),
+                    "runs": runs,
+                    "successes": succ,
+                    "failures": fail,
+                    "success_rate": round(succ / runs, 3) if runs else 0.0,
+                    "total_cost_usd": round(float(r["total_cost_usd"] or 0.0), 6),
+                    "avg_cost_usd": round(float(r["avg_cost_usd"] or 0.0), 6),
+                    "avg_latency_ms": round(float(r["avg_latency_ms"] or 0.0), 2),
+                }
+            )
+
+        return {
+            "planner": {
+                "total_runs": p_total,
+                "first_try_valid_rate": round(first_valid / p_total, 3) if p_total else 0.0,
+                "valid_plan_rate": round(valid_total / p_total, 3) if p_total else 0.0,
+                "repair_rate": round(repaired / p_total, 3) if p_total else 0.0,
+                "fallback_rate": round(fell_back / p_total, 3) if p_total else 0.0,
+                "avg_cost_usd": round(p_avg_cost, 6),
+                "avg_latency_ms": round(p_avg_lat, 2),
+            },
+            "per_worker_tier": per_worker_tier,
         }
 
 

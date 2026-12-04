@@ -8,7 +8,14 @@ from pydantic import BaseModel, Field
 
 RiskLevel = Literal["low", "medium", "high"]
 NodeStatus = Literal["pending", "running", "completed", "skipped", "escalated", "failed"]
-PipelineMode = Literal["adaptive", "fixed_small", "fixed_medium", "fixed_large"]
+PipelineMode = Literal[
+    "adaptive",
+    "fixed_small",
+    "fixed_medium",
+    "fixed_large",
+    "orchestrated_auto",
+    "orchestrated_forced",
+]
 ExecutionMode = Literal["live_groq", "simulation", "mixed"]
 
 
@@ -155,6 +162,7 @@ class InferenceResponse(BaseModel):
     confidence: ConfidenceAssessment
     verification: Optional[VerificationResult] = None
     metrics: ExecutionMetrics
+    orchestration: Optional[Dict[str, Any]] = None
 
 
 class FeedbackRequest(BaseModel):

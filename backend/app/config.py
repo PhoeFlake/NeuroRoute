@@ -31,6 +31,7 @@ class ModelSpec:
     fallback_ids: tuple[str, ...] = ()
     audio_cost_per_hour: float = 0.0
     pricing_note: str = "Groq published developer rate"
+    supports_json_mode: bool = True
 
 
 class Settings:
@@ -42,6 +43,10 @@ class Settings:
         self.force_simulation: bool = (
             os.getenv("NEUROROUTE_FORCE_SIMULATION", "false").lower() == "true"
         )
+        # Planner defaults to small tier (llama-3.1-8b-instant, supports Groq json_object mode)
+        self.planner_tier: str = os.getenv("NEUROROUTE_PLANNER_TIER", "small").strip().lower()
+        if self.planner_tier not in ("small", "medium", "large"):
+            self.planner_tier = "small"
         if os.getenv("VERCEL"):
             self.db_path: Path = Path("/tmp/neuroroute.db")
         else:

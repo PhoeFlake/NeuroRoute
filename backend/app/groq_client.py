@@ -153,6 +153,7 @@ class GroqInferenceClient:
         max_tokens: int = 512,
         temperature: float = 0.2,
         context_hints: Optional[Dict[str, Any]] = None,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> LLMCallResult:
         if not settings.is_live:
             return await self._simulate_chat(tier, messages, max_tokens, context_hints or {})
@@ -168,6 +169,8 @@ class GroqInferenceClient:
                     "max_tokens": max_tokens,
                     "temperature": temperature,
                 }
+                if response_format is not None and settings.models[tier].supports_json_mode:
+                    payload["response_format"] = response_format
                 for attempt in range(self.max_retries):
                     t0 = time.perf_counter()
                     try:
@@ -480,6 +483,20 @@ class GroqInferenceClient:
             "vision": 390.0,
         }
         await asyncio.sleep(min(0.18, base_latency_map.get(tier, 250.0) / 3500.0))
+
+        if hints.get("role") == "planner" and isinstance(hints.get("planner_demo_json"), str):
+            content = hints["planner_demo_json"]
+            prompt_tokens = self._approx_tokens(messages)
+            completion_tokens = max(36, min(max_tokens, int(len(content.split()) * 1.4)))
+            return LLMCallResult(
+                content=content,
+                model_id=settings.models[tier].model_id,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                latency_ms=round(base_latency_map.get(tier, 115.0) + completion_tokens * 0.25, 1),
+                cost_usd=settings.estimate_cost_usd(tier, prompt_tokens, completion_tokens),
+                simulated=True,
+            )
 
         if is_verifier:
             draft = hints.get("draft_answer", "")

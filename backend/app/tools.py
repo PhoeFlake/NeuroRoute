@@ -83,8 +83,6 @@ def detect_tool_type(query: str) -> Optional[str]:
     q = query.lower()
     if any(k in q for k in ("compound interest", "compounded", "amortization", "loan payment")):
         return "financial_calculator"
-    if ("sla" in q or "outage" in q or "credit" in q or "penalty" in q) and "$" in query:
-        return "sla_credit_calculator"
     if any(k in q for k in ("percent of", "% of", "discount", "penalty on", "credit on", "margin")):
         return "percentage_calculator"
     if any(k in q for k in ("mean", "average", "median", "standard deviation", "std dev", "variance")):
@@ -139,7 +137,7 @@ def execute_tools_for_query(query: str, tool_hint: Optional[str] = None) -> List
             )
             return results
 
-    # 2. Percentage / SLA penalty / discount calculation
+    # 2. Percentage calculation (explicit X% of Y only — no hardcoded SLA schedules)
     pct_match = re.search(r"([\d.]+)\s*%\s*(?:of|on)\s*\$?\s*([\d,]+(?:\.\d+)?)", q)
     if pct_match:
         pct = float(pct_match.group(1))
@@ -156,27 +154,6 @@ def execute_tools_for_query(query: str, tool_hint: Optional[str] = None) -> List
             )
         )
         return results
-
-    # SLA credit helper when invoice $ amount appears alongside SLA/penalty
-    if ("sla" in q or "outage" in q or "penalty" in q or "credit" in q) and "$" in query:
-        amt_m = re.search(r"\$\s*([\d,]+(?:\.\d+)?)", query)
-        if amt_m:
-            inv = float(amt_m.group(1).replace(",", ""))
-            latency = round((time.perf_counter() - t0) * 1000.0, 2)
-            results.append(
-                ToolExecutionResult(
-                    tool_name="sla_credit_calculator",
-                    expression=f"Invoice ${inv:,.2f} across SLA tiers (10% / 25% / 50%)",
-                    result=(
-                        f"10% Tier (${inv*0.10:,.2f}) | "
-                        f"25% Tier (${inv*0.25:,.2f}) | "
-                        f"50% Tier (${min(100000.0, inv*0.50):,.2f})"
-                    ),
-                    success=True,
-                    latency_ms=latency,
-                )
-            )
-            return results
 
     # 3. Statistics Engine
     if tool_kind == "statistics_engine":

@@ -199,13 +199,13 @@ async def grade_eval_item(item: Dict[str, Any], answer: str) -> Tuple[float, str
 def load_test_docs(docs_dir: Path, clear_sample_docs: bool) -> int:
     if clear_sample_docs:
         for doc_id in list(rag_store.docs.keys()):
-            rag_store.delete_document(doc_id)
+            rag_store.delete_document(doc_id, persist=False)
     count = 0
     for f in sorted(docs_dir.iterdir()):
         if not f.is_file():
             continue
         if f.suffix.lower() == ".pdf":
-            rag_store.add_pdf_bytes(f.name, f.read_bytes(), category="Eval Doc")
+            rag_store.add_pdf_bytes(f.name, f.read_bytes(), category="Eval Doc", persist=False)
             count += 1
         elif f.suffix.lower() in (".txt", ".md"):
             rag_store.add_document(
@@ -213,6 +213,7 @@ def load_test_docs(docs_dir: Path, clear_sample_docs: bool) -> int:
                 category="Eval Doc",
                 content=f.read_text(encoding="utf-8", errors="ignore"),
                 doc_id=f.stem,
+                persist=False,
             )
             count += 1
     return count

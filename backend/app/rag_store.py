@@ -5,15 +5,19 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from pypdf import PdfReader
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from .config import settings
 from .schemas import RetrievedChunk
 
 
@@ -112,17 +116,42 @@ SEED_DOCUMENTS: List[Dict[str, str]] = [
 ]
 
 
-class HybridVectorStore:
-    """Fast local hybrid semantic search engine using combined word & subword TF-IDF vectors."""
+SEED_DOC_IDS = frozenset(item["doc_id"] for item in SEED_DOCUMENTS)
 
-    def __init__(self) -> None:
+
+class HybridVectorStore:
+    """Hybrid TF-IDF vector store with SQLite persistence for uploaded documents."""
+
+    def __init__(self, db_path: Optional[Path] = None) -> None:
+        self.db_path: Path = Path(db_path) if db_path else settings.db_path
         self.docs: Dict[str, KnowledgeDoc] = {}
         self._chunk_records: List[Tuple[str, str, str, str]] = []  # (doc_id, title, category, chunk)
         self._word_vectorizer: TfidfVectorizer | None = None
         self._char_vectorizer: TfidfVectorizer | None = None
         self._word_matrix = None
         self._char_matrix = None
-        self._load_seed_documents()
+        self._init_db()
+        self._load_seed_and_persisted_documents()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rag_documents (
+                    doc_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
 
     def _chunk_text(self, text: str, max_words: int = 85, overlap: int = 20) -> List[str]:
         cleaned = re.sub(r"\s+", " ", text).strip()
@@ -145,7 +174,7 @@ class HybridVectorStore:
             chunks.append(" ".join(current))
         return chunks or [cleaned]
 
-    def _load_seed_documents(self) -> None:
+    def _load_seed_and_persisted_documents(self) -> None:
         for item in SEED_DOCUMENTS:
             self.add_document(
                 title=item["title"],
@@ -153,6 +182,20 @@ class HybridVectorStore:
                 content=item["content"],
                 doc_id=item["doc_id"],
                 rebuild=False,
+                persist=False,
+            )
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT doc_id, title, category, content FROM rag_documents ORDER BY created_at ASC"
+            ).fetchall()
+        for r in rows:
+            self.add_document(
+                title=str(r["title"]),
+                category=str(r["category"]),
+                content=str(r["content"]),
+                doc_id=str(r["doc_id"]),
+                rebuild=False,
+                persist=False,
             )
         self._rebuild_index()
 
@@ -163,6 +206,7 @@ class HybridVectorStore:
         content: str,
         doc_id: str | None = None,
         rebuild: bool = True,
+        persist: bool = True,
     ) -> KnowledgeDoc:
         if not doc_id:
             digest = hashlib.sha1(f"{title}-{time.time()}".encode()).hexdigest()[:8]
@@ -176,22 +220,41 @@ class HybridVectorStore:
             chunks=chunks,
         )
         self.docs[doc_id] = doc
+        if persist and doc_id not in SEED_DOC_IDS:
+            now = datetime.now(timezone.utc).isoformat()
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO rag_documents (doc_id, title, category, content, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (doc.doc_id, doc.title, doc.category, doc.content, now),
+                )
         if rebuild:
             self._rebuild_index()
         return doc
 
-    def add_pdf_bytes(self, filename: str, data: bytes, category: str = "Uploaded PDF") -> KnowledgeDoc:
+    def add_pdf_bytes(
+        self,
+        filename: str,
+        data: bytes,
+        category: str = "Uploaded PDF",
+        persist: bool = True,
+    ) -> KnowledgeDoc:
         reader = PdfReader(io.BytesIO(data))
         pages = [page.extract_text() or "" for page in reader.pages]
         text = "\n".join(pages).strip()
         if len(text) < 20:
             raise ValueError("Could not extract readable text from PDF.")
-        return self.add_document(title=filename, category=category, content=text)
+        return self.add_document(title=filename, category=category, content=text, persist=persist)
 
-    def delete_document(self, doc_id: str) -> bool:
+    def delete_document(self, doc_id: str, persist: bool = True) -> bool:
         if doc_id not in self.docs:
             return False
         del self.docs[doc_id]
+        if persist:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM rag_documents WHERE doc_id = ?", (doc_id,))
         self._rebuild_index()
         return True
 
@@ -282,7 +345,7 @@ class HybridVectorStore:
             "vector_dimensions": vocab_size,
             "document_count": len(self.docs),
             "chunk_count": len(self._chunk_records),
-            "storage": "In-Memory Scipy Sparse Matrix (CPU, <3ms query latency)",
+            "storage": "SQLite Persistence + Hybrid TF-IDF Index (CPU, <3ms query latency)",
         }
 
 

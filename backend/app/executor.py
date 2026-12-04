@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from .config import settings
-from .estimator import TRICKY_ESCALATION_TRAPS, complexity_estimator
+from .estimator import complexity_estimator
 from .graph_builder import append_escalation_nodes, build_initial_dag
 from .groq_client import groq_client
 from .optimizer import self_optimizer
@@ -136,16 +136,6 @@ def evaluate_confidence(
     if verification is not None:
         signals["verifier_agreement"] = round(verification.confidence_after, 3)
         score = 0.45 * score + 0.55 * verification.confidence_after
-
-    q_lower = query.lower()
-    if tier == "small" and (
-        force_low_once
-        or ("bat" in q_lower and "ball" in q_lower and "0.05" not in ans_lower)
-        or ("lil" in q_lower and "pond" in q_lower and "47" not in ans_lower)
-        or ("monty hall" in q_lower and "2/3" not in ans_lower and "66" not in ans_lower)
-    ):
-        score = min(score, max(0.42, threshold - 0.24))
-        signals["cognitive_trap_alert"] = 0.38
 
     score = round(max(0.10, min(0.99, score)), 3)
     passed = score >= threshold
@@ -411,11 +401,6 @@ class NeuroRouteExecutor:
         primary_node.status = "running"
         await emit("node_update", {"node": primary_node.model_dump()})
 
-        q_lower = effective_query.lower()
-        is_trap = request.force_escalation_demo or any(
-            a in q_lower and b in q_lower for a, b in TRICKY_ESCALATION_TRAPS
-        )
-
         messages = self._build_messages(
             effective_query,
             rag_chunks=rag_chunks,
@@ -435,7 +420,6 @@ class NeuroRouteExecutor:
                 "rag_chunks": [c.model_dump() for c in rag_chunks],
                 "tool_results": [t.model_dump() for t in tool_results],
                 "vision_context": vision_context,
-                "is_escalation_trap": is_trap and request.mode == "adaptive",
             },
         )
         call_simulated_flags.append(llm_res.simulated)
@@ -499,7 +483,7 @@ class NeuroRouteExecutor:
             verification=verification,
             threshold=request.budget.confidence_threshold,
             can_escalate=can_escalate,
-            force_low_once=bool(request.force_escalation_demo and request.mode == "adaptive"),
+            force_low_once=False,
         )
         conf_node.latency_ms = round((time.perf_counter() - t_conf) * 1000.0 + 1.5, 2)
         conf_node.output_preview = (

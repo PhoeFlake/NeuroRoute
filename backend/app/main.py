@@ -15,6 +15,7 @@ from .benchmark import BENCHMARK_DATASET, run_benchmark_suite
 from .config import GROQ_PRICING_SOURCE, settings
 from .executor import executor
 from .groq_client import GroqAPIError, groq_client
+from .learned_router import learned_router
 from .optimizer import self_optimizer
 from .rag_store import rag_store
 from .schemas import (
@@ -95,8 +96,8 @@ DEMO_PRESETS: List[Dict] = [
         "badge": "8B -> Low Conf -> 120B + Verifier",
         "color": "amber",
         "query": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?",
-        "expected_behavior": "Starts on 8B Instant, fails confidence check, and dynamically mutates the DAG to 120B + Cross-Verifier!",
-        "force_escalation_demo": True,
+        "expected_behavior": "Starts on fast tier and escalates automatically if answer confidence is low.",
+        "force_escalation_demo": False,
     },
     {
         "id": "preset-highrisk",
@@ -122,6 +123,7 @@ async def health() -> Dict:
         "calibrated_baseline": self_optimizer.get_calibrated_large_baseline(),
         "models": settings.model_registry_summary(),
         "rag_stats": rag_store.stats(),
+        "router": learned_router.status(),
         "policy": self_optimizer.get_policy_state().model_dump(),
     }
 
@@ -219,6 +221,16 @@ async def list_orchestration_workers() -> Dict:
 @app.get("/api/orchestration/telemetry")
 async def get_orchestration_telemetry(limit: int = 200) -> Dict:
     return self_optimizer.get_orchestration_telemetry(limit=limit)
+
+
+@app.get("/api/router/status")
+async def get_router_status() -> Dict:
+    return learned_router.status()
+
+
+@app.post("/api/router/train")
+async def train_router() -> Dict:
+    return learned_router.train_from_sqlite(self_optimizer.db_path)
 
 
 @app.delete("/api/telemetry/history")

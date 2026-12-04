@@ -294,7 +294,7 @@ async def test_eval_harness_stage4_orchestrated_setups_isolated_and_frozen(
                     {
                         "id": "q2",
                         "category": "rag_math",
-                        "question": "According to our Enterprise Cloud SLA policy, what service credit applies when Tier-1 monthly uptime drops to 98.2% on a $48,000 invoice?",
+                        "question": "According to our Enterprise Cloud SLA policy, check the Tier-1 credit schedule and compute 25% of $48,000.",
                         "gold": "12000",
                         "grading": "numeric",
                         "tolerance": 1.0,

@@ -472,7 +472,6 @@ class GroqInferenceClient:
         rag_chunks = hints.get("rag_chunks", [])
         tool_results = hints.get("tool_results", [])
         is_verifier = tier == "verifier" or hints.get("role") == "verifier"
-        is_escalation_trap = bool(hints.get("is_escalation_trap"))
 
         base_latency_map = {
             "small": 115.0,
@@ -541,30 +540,6 @@ class GroqInferenceClient:
                 completion_tokens=completion_tokens,
                 latency_ms=round(base_latency_map["verifier"] + (completion_tokens * 0.45), 1),
                 cost_usd=settings.estimate_cost_usd("verifier", prompt_tokens, completion_tokens),
-                simulated=True,
-            )
-
-        if tier == "small" and (
-            is_escalation_trap
-            or ("bat" in q_lower and "ball" in q_lower)
-            or ("lilies" in q_lower and "pond" in q_lower)
-            or ("monty hall" in q_lower)
-            or ("warfarin" in q_lower and "ibuprofen" in q_lower)
-        ):
-            content = (
-                "At first glance this appears straightforward, though I am not fully certain "
-                "whether an edge case or multi-step constraint changes the result. "
-                "A quick heuristic estimate might be inaccurate and requires deeper verification."
-            )
-            prompt_tokens = self._approx_tokens(messages)
-            completion_tokens = 42
-            return LLMCallResult(
-                content=content,
-                model_id=settings.models["small"].model_id,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                latency_ms=128.4,
-                cost_usd=settings.estimate_cost_usd("small", prompt_tokens, completion_tokens),
                 simulated=True,
             )
 

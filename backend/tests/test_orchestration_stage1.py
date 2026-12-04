@@ -586,8 +586,8 @@ async def test_per_worker_per_tier_telemetry_and_frozen_guard(isolated_telemetry
     try:
         req = InferenceRequest(
             query=(
-                "According to our Enterprise Cloud SLA policy, what service credit applies "
-                "when Tier-1 monthly uptime drops to 98.2% on a $48,000 invoice?"
+                "According to our Enterprise Cloud SLA policy, check the credit schedule "
+                "and calculate 25% of $48,000 for a Tier-1 outage."
             ),
             mode="orchestrated_auto",
             budget=BudgetConfig(allow_web_search=False),
@@ -626,8 +626,8 @@ async def test_existing_adaptive_pipeline_unchanged(isolated_telemetry_db) -> No
         resp = await executor.execute(
             InferenceRequest(
                 query=(
-                    "According to our Enterprise Cloud SLA policy, what service credit applies "
-                    "when Tier-1 monthly uptime drops to 98.2% on a $48,000 invoice?"
+                    "According to our Enterprise Cloud SLA policy, verify 25% of $48,000 "
+                    "for a Tier-1 outage credit."
                 ),
                 mode="adaptive",
                 budget=BudgetConfig(allow_web_search=False),

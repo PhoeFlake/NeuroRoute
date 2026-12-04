@@ -9,10 +9,15 @@ import type {
   RetrievedChunk,
 } from './types';
 
-const API_BASE = '/api';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const API_URL = rawApiUrl
+  ? rawApiUrl.endsWith('/api')
+    ? rawApiUrl
+    : `${rawApiUrl}/api`
+  : '/api';
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${url}`, {
+  const res = await fetch(`${API_URL}${url}`, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
@@ -75,7 +80,7 @@ export const api = {
     const form = new FormData();
     form.append('file', file);
     form.append('category', category);
-    const res = await fetch(`${API_BASE}/rag/upload`, { method: 'POST', body: form });
+    const res = await fetch(`${API_URL}/rag/upload`, { method: 'POST', body: form });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   },
@@ -92,7 +97,7 @@ export async function streamInference(
   req: InferenceRequest,
   onEvent: (event: Record<string, unknown>) => void
 ): Promise<InferenceResponse | null> {
-  const res = await fetch(`${API_BASE}/infer/stream`, {
+  const res = await fetch(`${API_URL}/infer/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
@@ -133,7 +138,7 @@ export async function streamInference(
 export async function streamBenchmark(
   onProgress: (completed: number, total: number, currentQuery: string) => void
 ): Promise<BenchmarkSummary> {
-  const res = await fetch(`${API_BASE}/benchmark/stream`, {
+  const res = await fetch(`${API_URL}/benchmark/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
   });

@@ -131,11 +131,11 @@ class ComplexityEstimator:
             signals.append("High-stakes output -> Cross-model verification scheduled")
 
         if estimated_tier == "small":
-            allocated_max_tokens = 256
+            allocated_max_tokens = 512
         elif estimated_tier == "medium":
-            allocated_max_tokens = 640
-        else:
             allocated_max_tokens = 1024
+        else:
+            allocated_max_tokens = 1536
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if not signals:

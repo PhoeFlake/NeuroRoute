@@ -94,6 +94,35 @@ def evaluate_confidence(
     ans_lower = answer.lower()
     signals: Dict[str, float] = {}
 
+    if not answer or not answer.strip():
+        signals = {
+            "lexical_certainty": 0.0,
+            "response_adequacy": 0.0,
+            "evidence_grounding": 0.0,
+            "tier_capability_fit": 0.0,
+            "empty_response": 1.0,
+        }
+        if can_escalate:
+            action = "escalate"
+            rationale = (
+                "Model returned an empty answer (0 visible tokens). "
+                "Triggering next-tier escalation."
+            )
+        else:
+            action = "budget_cap_terminate"
+            rationale = (
+                "Model returned an empty answer, but max escalations or cost/latency "
+                "budget cap was reached."
+            )
+        return ConfidenceAssessment(
+            score=0.10,
+            threshold=threshold,
+            passed=False,
+            signals=signals,
+            rationale=rationale,
+            action=action,
+        )
+
     hedge_hits = sum(1 for p in UNCERTAINTY_PHRASES if p in ans_lower)
     certainty_signal = max(0.20, 0.96 - hedge_hits * 0.28)
     signals["lexical_certainty"] = round(certainty_signal, 3)

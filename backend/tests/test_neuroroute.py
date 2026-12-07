@@ -468,6 +468,161 @@ def test_benchmark_suite_runs_fairly_and_calibrates_baseline():
     assert ask["metrics"]["baseline_source"] == "calibrated_compare"
 
 
+def test_empty_small_response_triggers_escalation(monkeypatch):
+    from app.estimator import complexity_estimator
+    from app.executor import evaluate_confidence
+    from app.groq_client import LLMCallResult
+    from app.schemas import BudgetConfig
+
+    profile = complexity_estimator.estimate(
+        "I speak without a mouth and hear without ears. I have no body, but I come alive with wind. What am I?",
+        BudgetConfig(allow_web_search=False),
+    )
+
+    conf_esc = evaluate_confidence(
+        query=profile.domain,
+        answer="",
+        tier="small",
+        profile=profile,
+        rag_chunks=[],
+        tool_results=[],
+        verification=None,
+        threshold=0.78,
+        can_escalate=True,
+    )
+    assert conf_esc.passed is False
+    assert conf_esc.score == 0.10
+    assert conf_esc.signals["empty_response"] == 1.0
+    assert conf_esc.action == "escalate"
+
+    conf_cap = evaluate_confidence(
+        query=profile.domain,
+        answer="   \n ",
+        tier="small",
+        profile=profile,
+        rag_chunks=[],
+        tool_results=[],
+        verification=None,
+        threshold=0.78,
+        can_escalate=False,
+    )
+    assert conf_cap.passed is False
+    assert conf_cap.score == 0.10
+    assert conf_cap.signals["empty_response"] == 1.0
+    assert conf_cap.action == "budget_cap_terminate"
+
+    async def fake_empty_small_then_medium(tier, messages, **kwargs):
+        if tier == "small":
+            return LLMCallResult(
+                content="",
+                model_id=settings.models["small"].model_id,
+                prompt_tokens=110,
+                completion_tokens=256,
+                latency_ms=350.0,
+                cost_usd=0.00011,
+                simulated=False,
+                finish_reason="length",
+            )
+        return LLMCallResult(
+            content="An echo.",
+            model_id=settings.models["medium"].model_id,
+            prompt_tokens=140,
+            completion_tokens=18,
+            latency_ms=260.0,
+            cost_usd=0.00006,
+            simulated=False,
+        )
+
+    monkeypatch.setattr(groq_client, "chat_completion", fake_empty_small_then_medium)
+    res = client.post(
+        "/api/infer",
+        json={
+            "query": "I speak without a mouth and hear without ears. I have no body, but I come alive with wind. What am I?",
+            "mode": "adaptive",
+            "budget": {"allow_web_search": False},
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["metrics"]["escalations_triggered"] >= 1
+    esc_nodes = [n for n in data["nodes"] if n["is_escalation"] and n["node_type"] == "llm"]
+    assert len(esc_nodes) >= 1
+    assert esc_nodes[0]["tier"] == "medium"
+    assert "echo" in data["answer"].lower()
+    assert data["metrics"]["total_cost_usd"] >= 0.00017 - 1e-6
+
+
+@pytest.mark.asyncio
+async def test_small_tier_uses_low_reasoning_effort_and_monotonic_token_caps(monkeypatch):
+    from dataclasses import replace
+
+    from app.estimator import complexity_estimator
+    from app.schemas import BudgetConfig
+
+    small_prof = complexity_estimator.estimate(
+        "What is the capital of Japan?",
+        BudgetConfig(allow_web_search=False),
+    )
+    med_prof = complexity_estimator.estimate(
+        "Calculate compound interest on $48,500 at 7.35% compounded monthly for 9 years and compare to simple interest.",
+        BudgetConfig(allow_web_search=False),
+    )
+    large_prof = complexity_estimator.estimate(
+        "Evaluate the clinical drug interaction risk between Warfarin and Ibuprofen for a 72-year-old patient with CKD Stage 3.",
+        BudgetConfig(allow_web_search=False),
+    )
+    assert small_prof.estimated_tier == "small" and small_prof.allocated_max_tokens == 512
+    assert med_prof.estimated_tier == "medium" and med_prof.allocated_max_tokens == 1024
+    assert large_prof.estimated_tier == "large" and large_prof.allocated_max_tokens == 1536
+    assert small_prof.allocated_max_tokens < med_prof.allocated_max_tokens < large_prof.allocated_max_tokens
+
+    monkeypatch.setitem(
+        settings.models,
+        "small",
+        replace(settings.models["small"], model_id="openai/gpt-oss-20b", fallback_ids=("openai/gpt-oss-20b",)),
+    )
+    monkeypatch.setitem(
+        settings.models,
+        "medium",
+        replace(settings.models["medium"], model_id="openai/gpt-oss-120b", fallback_ids=("openai/gpt-oss-120b",)),
+    )
+    monkeypatch.setattr(groq_client, "_available_models_cache", None)
+
+    settings.force_simulation = False
+    settings.groq_api_key = "gsk_test_mock_key"
+    captured_payloads = []
+    req_obj = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+
+    async def mock_post(self_client, url, headers=None, json=None, **kwargs):
+        captured_payloads.append(dict(json or {}))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+            },
+            request=req_obj,
+        )
+
+    with patch("httpx.AsyncClient.post", new=mock_post):
+        await groq_client.chat_completion(
+            tier="small",
+            messages=[{"role": "user", "content": "Hello"}],
+            max_tokens=512,
+        )
+        await groq_client.chat_completion(
+            tier="medium",
+            messages=[{"role": "user", "content": "Hello"}],
+            max_tokens=1024,
+        )
+
+    assert len(captured_payloads) == 2
+    assert captured_payloads[0].get("model") == "openai/gpt-oss-20b"
+    assert captured_payloads[0].get("reasoning_effort") == "low"
+    assert captured_payloads[1].get("model") == "openai/gpt-oss-120b"
+    assert "reasoning_effort" not in captured_payloads[1]
+
+
 @pytest.mark.live_api
 @pytest.mark.skipif(not _REAL_GROQ_KEY, reason="GROQ_API_KEY not set")
 def test_live_groq_smoke():

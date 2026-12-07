@@ -18,26 +18,37 @@ interface Props {
 }
 
 export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
+  const [suite, setSuite] = useState<'quick' | 'full'>('quick');
   const [summary, setSummary] = useState<BenchmarkSummary | null>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<{ completed: number; total: number; query: string }>({
     completed: 0,
-    total: 12,
+    total: 5,
     query: '',
   });
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const handleRun = async () => {
+    const initialTotal = suite === 'quick' ? 5 : 12;
     setRunning(true);
     setError(null);
+    setStatusNote(null);
     setShowDetails(false);
-    setProgress({ completed: 0, total: 12, query: 'Starting comparison...' });
+    setProgress({ completed: 0, total: initialTotal, query: 'Starting comparison...' });
     try {
-      const res = await runChunkedBenchmark((completed, total, currentQuery) => {
-        setProgress({ completed, total, query: currentQuery });
-      });
+      const res = await runChunkedBenchmark(
+        (completed, total, currentQuery) => {
+          setProgress({ completed, total, query: currentQuery });
+          setStatusNote(null);
+        },
+        {
+          suite,
+          onStatus: (msg) => setStatusNote(msg || null),
+        }
+      );
       setSummary(res);
       onModeObserved?.(res.execution_mode);
     } catch (err) {
@@ -63,6 +74,7 @@ export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
       }
     } finally {
       setRunning(false);
+      setStatusNote(null);
     }
   };
 
@@ -113,19 +125,50 @@ export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
               the same set of questions.
             </p>
             <p className="mt-2 font-mono text-xs text-[#A1A1AA]">
-              12 questions, about 30 seconds, uses a small amount of API credit.
+              {suite === 'quick'
+                ? '5 questions (1 per category), ~15 seconds, low API usage.'
+                : 'All 12 questions, ~45–60 seconds, higher API usage.'}
             </p>
           </div>
 
-          <button
-            type="button"
-            disabled={running}
-            onClick={handleRun}
-            className="brutal-btn-primary flex items-center gap-2.5 px-6 py-3 font-sans text-base font-bold disabled:opacity-50"
-          >
-            {running && <Loader2 className="h-4 w-4 animate-spin" />}
-            <span>{running ? 'Running comparison...' : 'Run comparison'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex overflow-hidden rounded-[5px] border-[1.5px] border-[#F4F4F0]/50 bg-[#09090B]">
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => setSuite('quick')}
+                className={`px-3.5 py-2 font-mono text-xs font-semibold transition-colors disabled:opacity-50 ${
+                  suite === 'quick'
+                    ? 'bg-[#3875F6] text-white'
+                    : 'text-[#A1A1AA] hover:text-[#F4F4F0]'
+                }`}
+              >
+                Quick · 5 questions
+              </button>
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => setSuite('full')}
+                className={`border-l border-[#F4F4F0]/30 px-3.5 py-2 font-mono text-xs font-semibold transition-colors disabled:opacity-50 ${
+                  suite === 'full'
+                    ? 'bg-[#3875F6] text-white'
+                    : 'text-[#A1A1AA] hover:text-[#F4F4F0]'
+                }`}
+              >
+                Full · 12 questions
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={running}
+              onClick={handleRun}
+              className="brutal-btn-primary flex items-center gap-2.5 px-6 py-3 font-sans text-base font-bold disabled:opacity-50"
+            >
+              {running && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>{running ? 'Running comparison...' : 'Run comparison'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Live Progress Bar */}
@@ -148,6 +191,9 @@ export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
             </div>
             {progress.query && (
               <p className="mt-2.5 truncate text-sm text-[#A1A1AA]">{progress.query}</p>
+            )}
+            {statusNote && (
+              <p className="mt-2 font-mono text-xs text-[#FF5436]">{statusNote}</p>
             )}
           </div>
         )}

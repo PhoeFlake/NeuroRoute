@@ -140,6 +140,10 @@ BENCHMARK_DATASET: List[Dict[str, Any]] = [
 ]
 
 
+# 5-question representative suite (1 case from each category) for fast/free-tier Compare runs
+QUICK_BENCHMARK_INDICES: List[int] = [0, 3, 6, 9, 11]
+
+
 def _is_negated_before(clause: str, match_start: int) -> bool:
     """Return True if a negation cue appears shortly before the matched token in the same clause."""
     window = clause[max(0, match_start - 48) : match_start]
@@ -199,8 +203,8 @@ async def grade_with_llm_judge(
 ) -> tuple[float, float]:
     """Grade candidate answer on a strict 0.0 / 0.5 / 1.0 rubric using a separate judge model.
 
-    Returns (score, judge_cost_usd). Uses temperature=0.0 and max_tokens=512 so reasoning
-    models like qwen/qwen3-32b never truncate before emitting SCORE:.
+    Returns (score, judge_cost_usd). Uses temperature=0.0 and max_tokens=256 (with low
+    reasoning effort on GPT-OSS) to keep TPM usage low without truncating SCORE:.
     """
     messages = [
         {
@@ -229,7 +233,7 @@ async def grade_with_llm_judge(
     res = await groq_client.chat_completion(
         tier="judge",
         messages=messages,
-        max_tokens=512,
+        max_tokens=256,
         temperature=0.0,
         context_hints={"role": "judge", "user_query": query},
     )
@@ -277,6 +281,7 @@ _BENCHMARK_BUDGET = BudgetConfig(
     confidence_threshold=0.78,
     max_escalations=2,
     allow_web_search=False,
+    max_output_tokens=768,
 )
 
 

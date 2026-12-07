@@ -169,7 +169,7 @@ class GroqInferenceClient:
                     "max_tokens": max_tokens,
                     "temperature": temperature,
                 }
-                if tier == "small" and model_id.startswith("openai/gpt-oss-"):
+                if tier in ("small", "judge") and model_id.startswith("openai/gpt-oss-"):
                     payload["reasoning_effort"] = "low"
                 if response_format is not None and settings.models[tier].supports_json_mode:
                     payload["response_format"] = response_format

@@ -28,6 +28,7 @@ class BudgetConfig(BaseModel):
     allow_rag: bool = True
     allow_web_search: bool = True
     allow_tools: bool = True
+    max_output_tokens: Optional[int] = Field(default=None, ge=128, le=4096)
 
 
 class InferenceRequest(BaseModel):

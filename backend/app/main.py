@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from .benchmark import (
     BENCHMARK_DATASET,
+    QUICK_BENCHMARK_INDICES,
     run_benchmark_case_mode,
     run_benchmark_suite,
     run_single_benchmark_case,
@@ -322,7 +323,11 @@ async def search_rag(q: str, top_k: int = 3) -> Dict:
 
 @app.get("/api/benchmark/dataset")
 async def get_benchmark_dataset() -> Dict:
-    return {"count": len(BENCHMARK_DATASET), "cases": BENCHMARK_DATASET}
+    return {
+        "count": len(BENCHMARK_DATASET),
+        "quick_indices": QUICK_BENCHMARK_INDICES,
+        "cases": BENCHMARK_DATASET,
+    }
 
 
 @app.post("/api/benchmark/run", response_model=BenchmarkSummary)

@@ -668,6 +668,104 @@ def test_chunked_benchmark_case_and_calibrate_endpoints():
     assert stored["avg_large_latency_ms"] == pytest.approx(950.0, abs=0.5)
 
 
+@pytest.mark.asyncio
+async def test_judge_model_split_and_compare_token_savings(monkeypatch):
+    from dataclasses import replace
+
+    # 1. Judge defaults to openai/gpt-oss-120b (separate from large/verifier) and uses low reasoning effort
+    assert settings.models["judge"].model_id == "openai/gpt-oss-120b"
+    monkeypatch.setitem(
+        settings.models,
+        "medium",
+        replace(settings.models["medium"], model_id="openai/gpt-oss-120b", fallback_ids=("openai/gpt-oss-120b",)),
+    )
+    monkeypatch.setattr(groq_client, "_available_models_cache", None)
+    settings.force_simulation = False
+    settings.groq_api_key = "gsk_test_mock_key"
+    captured_payloads = []
+    req_obj = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+
+    async def mock_post(self_client, url, headers=None, json=None, **kwargs):
+        captured_payloads.append(dict(json or {}))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "SCORE: 1.0\nREASON: Accurate."}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 30, "completion_tokens": 12},
+            },
+            request=req_obj,
+        )
+
+    with patch("httpx.AsyncClient.post", new=mock_post):
+        await groq_client.chat_completion(
+            tier="judge",
+            messages=[{"role": "user", "content": "Grade"}],
+            max_tokens=256,
+        )
+        await groq_client.chat_completion(
+            tier="medium",
+            messages=[{"role": "user", "content": "Answer"}],
+            max_tokens=1024,
+        )
+        # BudgetConfig(max_output_tokens=768) caps large primary call max_tokens to 768 while default remains 1536
+        await client_infer_with_budget(max_output_tokens=768)
+        await client_infer_with_budget(max_output_tokens=None)
+
+    assert captured_payloads[0].get("model") == "openai/gpt-oss-120b"
+    assert captured_payloads[0].get("reasoning_effort") == "low"
+    assert captured_payloads[1].get("model") == "openai/gpt-oss-120b"
+    assert "reasoning_effort" not in captured_payloads[1]
+    assert captured_payloads[2].get("max_tokens") == 768
+    assert captured_payloads[3].get("max_tokens") == 1536
+
+    # 2. fixed_large omits cross_verifier on easy trivia and includes it on high-risk clinical queries
+    settings.force_simulation = True
+    easy_large = client.post(
+        "/api/infer",
+        json={"query": "What is the capital of Japan?", "mode": "fixed_large"},
+    )
+    assert easy_large.status_code == 200
+    assert "cross_verifier" not in [n["id"] for n in easy_large.json()["nodes"]]
+
+    risk_large = client.post(
+        "/api/infer",
+        json={
+            "query": "Evaluate the clinical drug interaction risk between Warfarin and Ibuprofen for a 72-year-old patient with CKD Stage 3 and list mandatory escalation safeguards.",
+            "mode": "fixed_large",
+        },
+    )
+    assert risk_large.status_code == 200
+    assert "cross_verifier" in [n["id"] for n in risk_large.json()["nodes"]]
+
+    # 3. GET /api/benchmark/dataset returns 5 valid quick_indices spanning all 5 benchmark categories
+    ds = client.get("/api/benchmark/dataset")
+    assert ds.status_code == 200
+    ds_body = ds.json()
+    quick_indices = ds_body["quick_indices"]
+    cases = ds_body["cases"]
+    assert len(quick_indices) == 5
+    assert all(isinstance(i, int) and 0 <= i < len(cases) for i in quick_indices)
+    assert len({cases[i]["category"] for i in quick_indices}) == 5
+
+
+async def client_infer_with_budget(max_output_tokens):
+    from app.executor import executor
+    from app.schemas import BudgetConfig, InferenceRequest
+
+    return await executor.execute(
+        InferenceRequest(
+            query="Evaluate the clinical drug interaction risk between Warfarin and Ibuprofen for a 72-year-old patient with CKD Stage 3.",
+            mode="fixed_large",
+            budget=BudgetConfig(
+                allow_web_search=False,
+                allow_verification=False,
+                max_output_tokens=max_output_tokens,
+            ),
+        ),
+        persist=False,
+    )
+
+
 @pytest.mark.live_api
 @pytest.mark.skipif(not _REAL_GROQ_KEY, reason="GROQ_API_KEY not set")
 def test_live_groq_smoke():

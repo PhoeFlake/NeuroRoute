@@ -179,29 +179,41 @@ def build_initial_dag(
         for aux in aux_nodes:
             add_edge(aux.id, "llm_primary", "context")
 
-        nodes.append(
-            DAGNode(
-                id="cross_verifier",
-                label=settings.models["verifier"].display_name,
-                node_type="verifier",
-                model_id=settings.models["verifier"].model_id,
-                tier="verifier",
-                stage=llm_stage + 1,
-                lane=0,
+        if profile.needs_verification:
+            nodes.append(
+                DAGNode(
+                    id="cross_verifier",
+                    label=settings.models["verifier"].display_name,
+                    node_type="verifier",
+                    model_id=settings.models["verifier"].model_id,
+                    tier="verifier",
+                    stage=llm_stage + 1,
+                    lane=0,
+                )
             )
-        )
-        add_edge("llm_primary", "cross_verifier", "always-verify")
+            add_edge("llm_primary", "cross_verifier", "verify")
 
-        nodes.append(
-            DAGNode(
-                id="confidence_check",
-                label="Confidence Check",
-                node_type="confidence",
-                stage=llm_stage + 2,
-                lane=0,
+            nodes.append(
+                DAGNode(
+                    id="confidence_check",
+                    label="Confidence Check",
+                    node_type="confidence",
+                    stage=llm_stage + 2,
+                    lane=0,
+                )
             )
-        )
-        add_edge("cross_verifier", "confidence_check")
+            add_edge("cross_verifier", "confidence_check")
+        else:
+            nodes.append(
+                DAGNode(
+                    id="confidence_check",
+                    label="Confidence Check",
+                    node_type="confidence",
+                    stage=llm_stage + 1,
+                    lane=0,
+                )
+            )
+            add_edge("llm_primary", "confidence_check")
         return nodes, edges
 
     # Adaptive Mode: build context/tool/vision branches only when triggered

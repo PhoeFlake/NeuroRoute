@@ -439,10 +439,15 @@ class NeuroRouteExecutor:
             vision_context=vision_context,
             tier=primary_tier,
         )
+        primary_max_tokens = (
+            min(profile.allocated_max_tokens, request.budget.max_output_tokens)
+            if request.budget.max_output_tokens is not None
+            else profile.allocated_max_tokens
+        )
         llm_res = await groq_client.chat_completion(
             tier=primary_tier,
             messages=messages,
-            max_tokens=profile.allocated_max_tokens,
+            max_tokens=primary_max_tokens,
             temperature=0.15 if primary_tier != "small" else 0.2,
             context_hints={
                 "user_query": effective_query,
@@ -582,10 +587,16 @@ class NeuroRouteExecutor:
                         "and provide a clear, verified answer."
                     ),
                 )
+                esc_base_tokens = 768 if next_tier == "medium" else 960
+                esc_max_tokens = (
+                    min(esc_base_tokens, request.budget.max_output_tokens)
+                    if request.budget.max_output_tokens is not None
+                    else esc_base_tokens
+                )
                 esc_res = await groq_client.chat_completion(
                     tier=next_tier,
                     messages=esc_messages,
-                    max_tokens=768 if next_tier == "medium" else 960,
+                    max_tokens=esc_max_tokens,
                     temperature=0.1,
                     context_hints={
                         "user_query": effective_query,

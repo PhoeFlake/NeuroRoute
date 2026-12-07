@@ -96,6 +96,7 @@ export const api = {
   getBenchmarkDataset: () =>
     jsonFetch<{
       count: number;
+      quick_indices?: number[];
       cases: Array<{ case_id: string; category: string; query: string }>;
     }>('/benchmark/dataset'),
   runBenchmarkCase: (caseIndex: number) =>
@@ -253,37 +254,72 @@ function sleepMs(ms: number): Promise<void> {
 
 async function callModeWithRetry(
   caseIndex: number,
-  mode: 'adaptive' | 'fixed_small' | 'fixed_large'
+  mode: 'adaptive' | 'fixed_small' | 'fixed_large',
+  onStatus?: (msg: string) => void
 ) {
-  try {
-    return await api.runBenchmarkCaseMode(caseIndex, mode);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    const isTransient =
-      msg.includes('fetch') ||
-      msg.includes('network') ||
-      msg.includes('timeout') ||
-      msg.includes('504') ||
-      msg.includes('502') ||
-      msg.includes('503') ||
-      msg.includes('429') ||
-      msg.includes('rate');
-    if (!isTransient) {
-      throw err;
+  const rateCooldownsMs = [15000, 25000];
+  let rateRetries = 0;
+  let transientRetries = 0;
+
+  while (true) {
+    try {
+      const res = await api.runBenchmarkCaseMode(caseIndex, mode);
+      onStatus?.('');
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      const isRateLimit = msg.includes('429') || msg.includes('rate');
+      if (isRateLimit) {
+        if (rateRetries >= rateCooldownsMs.length) {
+          throw err;
+        }
+        const delayMs = rateCooldownsMs[rateRetries];
+        rateRetries += 1;
+        onStatus?.(
+          `Groq rate limit reached — pausing ${Math.round(delayMs / 1000)}s to cool down before retrying...`
+        );
+        await sleepMs(delayMs);
+        continue;
+      }
+
+      const isTransient =
+        msg.includes('fetch') ||
+        msg.includes('network') ||
+        msg.includes('timeout') ||
+        msg.includes('504') ||
+        msg.includes('502') ||
+        msg.includes('503');
+      if (!isTransient || transientRetries >= 1) {
+        throw err;
+      }
+      transientRetries += 1;
+      onStatus?.('Temporary connection issue — retrying in 2s...');
+      await sleepMs(2000);
     }
-    await sleepMs(1500);
-    return api.runBenchmarkCaseMode(caseIndex, mode);
   }
 }
 
 export async function runChunkedBenchmark(
-  onProgress: (completed: number, total: number, currentQuery: string) => void
+  onProgress: (completed: number, total: number, currentQuery: string) => void,
+  options?: { suite?: 'quick' | 'full'; onStatus?: (msg: string) => void }
 ): Promise<BenchmarkSummary> {
   const dataset = await api.getBenchmarkDataset();
   const casesMeta = dataset.cases || [];
-  const total = casesMeta.length;
-  if (total === 0) {
+  if (casesMeta.length === 0) {
     throw new Error('No benchmark questions are configured on the backend.');
+  }
+
+  const suite = options?.suite ?? 'quick';
+  const rawIndices =
+    suite === 'quick'
+      ? dataset.quick_indices && dataset.quick_indices.length > 0
+        ? dataset.quick_indices
+        : [0, 3, 6, 9, 11]
+      : casesMeta.map((_, idx) => idx);
+  const indices = rawIndices.filter((idx) => idx >= 0 && idx < casesMeta.length);
+  const total = indices.length;
+  if (total === 0) {
+    throw new Error('No benchmark questions match the selected suite.');
   }
 
   const results: BenchmarkCaseResult[] = [];
@@ -291,16 +327,24 @@ export async function runChunkedBenchmark(
   const gradersUsed = new Set<string>();
   let judgeTotalCost = 0;
   let judgeModel: string | null = null;
+  let isLive = false;
+  const paceDelay = () => sleepMs(isLive ? 600 : 120);
 
-  for (let i = 0; i < total; i += 1) {
-    const query = casesMeta[i]?.query || '';
-    onProgress(i, total, query);
+  for (let stepIdx = 0; stepIdx < total; stepIdx += 1) {
+    const caseIndex = indices[stepIdx];
+    const query = casesMeta[caseIndex]?.query || '';
+    onProgress(stepIdx, total, query);
 
-    const adapt = await callModeWithRetry(i, 'adaptive');
-    await sleepMs(250);
-    const small = await callModeWithRetry(i, 'fixed_small');
-    await sleepMs(250);
-    const large = await callModeWithRetry(i, 'fixed_large');
+    const adapt = await callModeWithRetry(caseIndex, 'adaptive', options?.onStatus);
+    if (adapt.execution_mode === 'live_groq') isLive = true;
+    await paceDelay();
+
+    const small = await callModeWithRetry(caseIndex, 'fixed_small', options?.onStatus);
+    if (small.execution_mode === 'live_groq') isLive = true;
+    await paceDelay();
+
+    const large = await callModeWithRetry(caseIndex, 'fixed_large', options?.onStatus);
+    if (large.execution_mode === 'live_groq') isLive = true;
 
     results.push({
       case_id: adapt.case_id,
@@ -333,9 +377,9 @@ export async function runChunkedBenchmark(
       judgeModel = adapt.judge_model || small.judge_model || large.judge_model;
     }
 
-    onProgress(i + 1, total, query);
-    if (i < total - 1) {
-      await sleepMs(250);
+    onProgress(stepIdx + 1, total, query);
+    if (stepIdx < total - 1) {
+      await paceDelay();
     }
   }
 

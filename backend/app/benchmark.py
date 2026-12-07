@@ -270,6 +270,77 @@ def _aggregate_modes(modes: List[ExecutionMode]) -> ExecutionMode:
     return "simulation"
 
 
+_BENCHMARK_BUDGET = BudgetConfig(
+    max_cost_usd=0.02,
+    max_latency_ms=8000,
+    confidence_threshold=0.78,
+    max_escalations=2,
+    allow_web_search=False,
+)
+
+
+async def run_single_benchmark_case(case_index: int) -> Dict[str, Any]:
+    """Run one benchmark case across adaptive, fixed_small, and fixed_large and grade fairly."""
+    if case_index < 0 or case_index >= len(BENCHMARK_DATASET):
+        raise IndexError(f"Benchmark case index {case_index} out of range (0..{len(BENCHMARK_DATASET) - 1}).")
+
+    item = BENCHMARK_DATASET[case_index]
+    query = item["query"]
+
+    adapt = await executor.execute(
+        InferenceRequest(query=query, mode="adaptive", budget=_BENCHMARK_BUDGET),
+        persist=False,
+    )
+    small = await executor.execute(
+        InferenceRequest(query=query, mode="fixed_small", budget=_BENCHMARK_BUDGET),
+        persist=False,
+    )
+    large = await executor.execute(
+        InferenceRequest(query=query, mode="fixed_large", budget=_BENCHMARK_BUDGET),
+        persist=False,
+    )
+    observed_modes: List[ExecutionMode] = [
+        adapt.metrics.execution_mode,
+        small.metrics.execution_mode,
+        large.metrics.execution_mode,
+    ]
+
+    adapt_score, g1, jc1 = await grade_case_answer(item, adapt.answer)
+    small_score, g2, jc2 = await grade_case_answer(item, small.answer)
+    large_score, g3, jc3 = await grade_case_answer(item, large.answer)
+    graders_used = list(dict.fromkeys([g1, g2, g3]))
+    judge_cost = round(jc1 + jc2 + jc3, 6)
+
+    case_result = BenchmarkCaseResult(
+        case_id=item["case_id"],
+        category=item["category"],
+        query=query,
+        adaptive_latency_ms=adapt.metrics.total_latency_ms,
+        adaptive_cost_usd=adapt.metrics.total_cost_usd,
+        adaptive_tokens=adapt.metrics.total_tokens,
+        adaptive_score=adapt_score,
+        adaptive_path=[n.label for n in adapt.nodes],
+        adaptive_escalated=adapt.metrics.escalations_triggered > 0,
+        fixed_small_latency_ms=small.metrics.total_latency_ms,
+        fixed_small_cost_usd=small.metrics.total_cost_usd,
+        fixed_small_tokens=small.metrics.total_tokens,
+        fixed_small_score=small_score,
+        fixed_large_latency_ms=large.metrics.total_latency_ms,
+        fixed_large_cost_usd=large.metrics.total_cost_usd,
+        fixed_large_tokens=large.metrics.total_tokens,
+        fixed_large_score=large_score,
+    )
+    return {
+        "case_index": case_index,
+        "total_cases": len(BENCHMARK_DATASET),
+        "case": case_result,
+        "observed_modes": observed_modes,
+        "graders_used": graders_used,
+        "judge_cost_usd": judge_cost,
+        "judge_model": settings.models["judge"].model_id if "llm_judge" in graders_used else None,
+    }
+
+
 async def run_benchmark_suite(
     max_cases: int | None = None,
     on_progress: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
@@ -281,13 +352,6 @@ async def run_benchmark_suite(
     observed_modes: List[ExecutionMode] = []
     graders_used: set[str] = set()
     judge_total_cost = 0.0
-    budget = BudgetConfig(
-        max_cost_usd=0.02,
-        max_latency_ms=8000,
-        confidence_threshold=0.78,
-        max_escalations=2,
-        allow_web_search=False,
-    )
 
     for idx, item in enumerate(dataset, start=1):
         query = item["query"]
@@ -301,53 +365,12 @@ async def run_benchmark_suite(
                 }
             )
 
-        adapt = await executor.execute(
-            InferenceRequest(query=query, mode="adaptive", budget=budget),
-            persist=False,
-        )
-        small = await executor.execute(
-            InferenceRequest(query=query, mode="fixed_small", budget=budget),
-            persist=False,
-        )
-        large = await executor.execute(
-            InferenceRequest(query=query, mode="fixed_large", budget=budget),
-            persist=False,
-        )
-        observed_modes.extend(
-            [
-                adapt.metrics.execution_mode,
-                small.metrics.execution_mode,
-                large.metrics.execution_mode,
-            ]
-        )
+        single = await run_single_benchmark_case(idx - 1)
+        observed_modes.extend(single["observed_modes"])
+        graders_used.update(single["graders_used"])
+        judge_total_cost += float(single["judge_cost_usd"])
+        results.append(single["case"])
 
-        adapt_score, g1, jc1 = await grade_case_answer(item, adapt.answer)
-        small_score, g2, jc2 = await grade_case_answer(item, small.answer)
-        large_score, g3, jc3 = await grade_case_answer(item, large.answer)
-        graders_used.update([g1, g2, g3])
-        judge_total_cost += jc1 + jc2 + jc3
-
-        results.append(
-            BenchmarkCaseResult(
-                case_id=item["case_id"],
-                category=item["category"],
-                query=query,
-                adaptive_latency_ms=adapt.metrics.total_latency_ms,
-                adaptive_cost_usd=adapt.metrics.total_cost_usd,
-                adaptive_tokens=adapt.metrics.total_tokens,
-                adaptive_score=adapt_score,
-                adaptive_path=[n.label for n in adapt.nodes],
-                adaptive_escalated=adapt.metrics.escalations_triggered > 0,
-                fixed_small_latency_ms=small.metrics.total_latency_ms,
-                fixed_small_cost_usd=small.metrics.total_cost_usd,
-                fixed_small_tokens=small.metrics.total_tokens,
-                fixed_small_score=small_score,
-                fixed_large_latency_ms=large.metrics.total_latency_ms,
-                fixed_large_cost_usd=large.metrics.total_cost_usd,
-                fixed_large_tokens=large.metrics.total_tokens,
-                fixed_large_score=large_score,
-            )
-        )
         if on_progress:
             await on_progress(
                 {

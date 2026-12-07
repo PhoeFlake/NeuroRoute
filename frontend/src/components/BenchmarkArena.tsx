@@ -10,7 +10,7 @@ import {
   YAxis,
 } from 'recharts';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Loader2 } from 'lucide-react';
-import { streamBenchmark } from '../api';
+import { runChunkedBenchmark } from '../api';
 import type { BenchmarkSummary, ExecutionMode } from '../types';
 
 interface Props {
@@ -35,17 +35,23 @@ export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
     setShowDetails(false);
     setProgress({ completed: 0, total: 12, query: 'Starting comparison...' });
     try {
-      const res = await streamBenchmark((completed, total, currentQuery) => {
+      const res = await runChunkedBenchmark((completed, total, currentQuery) => {
         setProgress({ completed, total, query: currentQuery });
       });
       setSummary(res);
       onModeObserved?.(res.execution_mode);
     } catch (err) {
-      const raw = err instanceof Error ? err.message : '';
-      if (raw.toLowerCase().includes('fetch') || raw.toLowerCase().includes('network')) {
-        setError('Could not connect to the NeuroRoute server. Check that it is running and try again.');
-      } else if (raw.toLowerCase().includes('rate') || raw.includes('429')) {
+      let raw = err instanceof Error ? err.message : '';
+      try {
+        const parsed = JSON.parse(raw) as { detail?: string };
+        if (parsed?.detail) raw = parsed.detail;
+      } catch {
+        // Not JSON
+      }
+      if (raw.toLowerCase().includes('rate') || raw.includes('429')) {
         setError('Groq rate limit was reached during the test. Wait a minute and try again.');
+      } else if (raw.toLowerCase().includes('fetch') || raw.toLowerCase().includes('network')) {
+        setError('Could not connect to the NeuroRoute server. Check that it is running and try again.');
       } else {
         setError(raw || 'The comparison stopped before finishing. Please try again.');
       }

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { ChevronDown, ChevronRight, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '../api';
+import { clearLocalRuns, mergeTelemetryWithLocal } from '../localHistory';
 import { formatLogDateTime, plainAuditMessage, tierLabel } from '../plainLanguage';
 import type { PolicyState } from '../types';
 
@@ -37,7 +38,7 @@ export const TelemetryOptimizer: React.FC<Props> = ({
 
   const load = async () => {
     const res = await api.getTelemetry(25);
-    setData(res);
+    setData(mergeTelemetryWithLocal(res, 25));
   };
 
   useEffect(() => {
@@ -69,6 +70,7 @@ export const TelemetryOptimizer: React.FC<Props> = ({
   const handleClearHistory = async () => {
     setBusy(true);
     try {
+      clearLocalRuns();
       const cleared = await api.clearTelemetryHistory();
       setData(cleared);
       if (cleared.policy) {

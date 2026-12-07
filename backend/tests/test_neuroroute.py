@@ -623,6 +623,37 @@ async def test_small_tier_uses_low_reasoning_effort_and_monotonic_token_caps(mon
     assert "reasoning_effort" not in captured_payloads[1]
 
 
+def test_chunked_benchmark_case_and_calibrate_endpoints():
+    r0 = client.post("/api/benchmark/case/0")
+    assert r0.status_code == 200
+    body = r0.json()
+    assert body["case_index"] == 0
+    assert body["total_cases"] == 12
+    assert body["case"]["case_id"] == "easy-01"
+    assert body["case"]["adaptive_score"] >= 0.0
+    assert len(body["observed_modes"]) == 3
+    assert len(body["graders_used"]) >= 1
+
+    r_oob = client.post("/api/benchmark/case/999")
+    assert r_oob.status_code == 404
+
+    cal = client.post(
+        "/api/benchmark/calibrate",
+        json={
+            "avg_large_cost_usd": 0.00123,
+            "avg_large_latency_ms": 950.0,
+            "avg_large_tokens": 410,
+            "execution_mode": "simulation",
+        },
+    )
+    assert cal.status_code == 200
+    assert cal.json()["status"] == "calibrated"
+    stored = self_optimizer.get_calibrated_large_baseline()
+    assert stored is not None
+    assert stored["avg_large_cost_usd"] == pytest.approx(0.00123, abs=1e-6)
+    assert stored["avg_large_latency_ms"] == pytest.approx(950.0, abs=0.5)
+
+
 @pytest.mark.live_api
 @pytest.mark.skipif(not _REAL_GROQ_KEY, reason="GROQ_API_KEY not set")
 def test_live_groq_smoke():

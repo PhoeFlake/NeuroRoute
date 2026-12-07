@@ -242,3 +242,10 @@ class BenchmarkSummary(BaseModel):
     accuracy_gain_vs_small_pct: float
     escalation_rate_pct: float
     cases: List[BenchmarkCaseResult]
+
+
+class BenchmarkCalibrationRequest(BaseModel):
+    avg_large_cost_usd: float = Field(..., ge=0.0)
+    avg_large_latency_ms: float = Field(..., ge=0.0)
+    avg_large_tokens: int = Field(default=0, ge=0)
+    execution_mode: ExecutionMode = "simulation"

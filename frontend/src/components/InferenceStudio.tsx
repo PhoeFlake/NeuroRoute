@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, streamInference } from '../api';
+import { recordLocalRun } from '../localHistory';
 import {
   buildAnswerSummaryLine,
   finalUsedTier,
@@ -182,6 +183,7 @@ export const InferenceStudio: React.FC<Props> = ({
       );
       if (result) {
         setResponse(result);
+        recordLocalRun(result);
         onRunCompleted(result.metrics.execution_mode);
       }
     } catch (err) {

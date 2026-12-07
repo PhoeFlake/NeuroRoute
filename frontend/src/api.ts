@@ -1,5 +1,7 @@
 import type {
+  BenchmarkCaseResult,
   BenchmarkSummary,
+  ExecutionMode,
   HealthResponse,
   InferenceRequest,
   InferenceResponse,
@@ -91,6 +93,31 @@ export const api = {
       `/rag/search?q=${encodeURIComponent(q)}`
     ),
   runBenchmark: () => jsonFetch<BenchmarkSummary>('/benchmark/run', { method: 'POST' }),
+  getBenchmarkDataset: () =>
+    jsonFetch<{
+      count: number;
+      cases: Array<{ case_id: string; category: string; query: string }>;
+    }>('/benchmark/dataset'),
+  runBenchmarkCase: (caseIndex: number) =>
+    jsonFetch<{
+      case_index: number;
+      total_cases: number;
+      case: BenchmarkCaseResult;
+      observed_modes: ExecutionMode[];
+      graders_used: string[];
+      judge_cost_usd: number;
+      judge_model: string | null;
+    }>(`/benchmark/case/${caseIndex}`, { method: 'POST' }),
+  calibrateBenchmark: (payload: {
+    avg_large_cost_usd: number;
+    avg_large_latency_ms: number;
+    avg_large_tokens: number;
+    execution_mode: ExecutionMode;
+  }) =>
+    jsonFetch<{ status: string }>('/benchmark/calibrate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 
 export async function streamInference(
@@ -188,4 +215,121 @@ export async function streamBenchmark(
     throw new Error('The comparison did not finish. Please try again in a moment.');
   }
   return summary;
+}
+
+function aggregateExecutionModes(modes: ExecutionMode[]): ExecutionMode {
+  const unique = new Set(modes);
+  if (unique.has('mixed') || (unique.has('live_groq') && unique.has('simulation'))) {
+    return 'mixed';
+  }
+  if (unique.has('live_groq')) {
+    return 'live_groq';
+  }
+  return 'simulation';
+}
+
+export async function runChunkedBenchmark(
+  onProgress: (completed: number, total: number, currentQuery: string) => void
+): Promise<BenchmarkSummary> {
+  const dataset = await api.getBenchmarkDataset();
+  const casesMeta = dataset.cases || [];
+  const total = casesMeta.length;
+  if (total === 0) {
+    throw new Error('No benchmark questions are configured on the backend.');
+  }
+
+  const results: BenchmarkCaseResult[] = [];
+  const observedModes: ExecutionMode[] = [];
+  const gradersUsed = new Set<string>();
+  let judgeTotalCost = 0;
+  let judgeModel: string | null = null;
+
+  for (let i = 0; i < total; i += 1) {
+    const query = casesMeta[i]?.query || '';
+    onProgress(i, total, query);
+    const res = await api.runBenchmarkCase(i);
+    results.push(res.case);
+    observedModes.push(...(res.observed_modes || []));
+    for (const g of res.graders_used || []) gradersUsed.add(g);
+    judgeTotalCost += Number(res.judge_cost_usd || 0);
+    if (res.judge_model) judgeModel = res.judge_model;
+    onProgress(i + 1, total, query);
+  }
+
+  const n = results.length;
+  const round1 = (x: number) => Math.round(x * 10) / 10;
+  const round6 = (x: number) => Math.round(x * 1_000_000) / 1_000_000;
+
+  const adaptAvgLat = round1(results.reduce((s, r) => s + r.adaptive_latency_ms, 0) / n);
+  const smallAvgLat = round1(results.reduce((s, r) => s + r.fixed_small_latency_ms, 0) / n);
+  const largeAvgLat = round1(results.reduce((s, r) => s + r.fixed_large_latency_ms, 0) / n);
+
+  const adaptCost = round6(results.reduce((s, r) => s + r.adaptive_cost_usd, 0));
+  const smallCost = round6(results.reduce((s, r) => s + r.fixed_small_cost_usd, 0));
+  const largeCost = round6(results.reduce((s, r) => s + r.fixed_large_cost_usd, 0));
+
+  const adaptTok = results.reduce((s, r) => s + r.adaptive_tokens, 0);
+  const smallTok = results.reduce((s, r) => s + r.fixed_small_tokens, 0);
+  const largeTok = results.reduce((s, r) => s + r.fixed_large_tokens, 0);
+
+  const adaptAcc = round1((results.reduce((s, r) => s + r.adaptive_score, 0) / n) * 100);
+  const smallAcc = round1((results.reduce((s, r) => s + r.fixed_small_score, 0) / n) * 100);
+  const largeAcc = round1((results.reduce((s, r) => s + r.fixed_large_score, 0) / n) * 100);
+
+  const latRed = largeAvgLat > 0 ? round1(Math.max(0, (1 - adaptAvgLat / largeAvgLat) * 100)) : 0;
+  const costRed = largeCost > 0 ? round1(Math.max(0, (1 - adaptCost / largeCost) * 100)) : 0;
+  const tokRed = largeTok > 0 ? round1(Math.max(0, (1 - adaptTok / largeTok) * 100)) : 0;
+  const accGain = round1(adaptAcc - smallAcc);
+  const escRate = round1((results.filter((r) => r.adaptive_escalated).length / n) * 100);
+
+  const aggMode = aggregateExecutionModes(observedModes);
+  const isMixedGrading = gradersUsed.has('llm_judge') && gradersUsed.has('fallback_rubric');
+  let gradingMethod = 'negation_safe_numeric_rubric (demo mode)';
+  if (isMixedGrading) {
+    gradingMethod = 'mixed grading (LLM judge + fallback rubric on rate limit)';
+  } else if (gradersUsed.has('llm_judge')) {
+    gradingMethod = 'llm_judge_rubric + negation_safe_numeric';
+  } else if (gradersUsed.has('fallback_rubric')) {
+    gradingMethod = 'fallback_rubric (judge unavailable) + negation_safe_numeric';
+  }
+
+  try {
+    await api.calibrateBenchmark({
+      avg_large_cost_usd: largeCost / n,
+      avg_large_latency_ms: largeAvgLat,
+      avg_large_tokens: Math.round(largeTok / n),
+      execution_mode: aggMode,
+    });
+  } catch {
+    // Non-fatal: keep the finished comparison results even if calibration call hits a cold instance
+  }
+
+  return {
+    benchmark_id: `bench-${Date.now().toString(16)}`,
+    timestamp: new Date().toISOString(),
+    execution_mode: aggMode,
+    grading_method: gradingMethod,
+    mixed_grading: isMixedGrading,
+    judge_model: gradersUsed.has('llm_judge') ? judgeModel : null,
+    judge_total_cost_usd: round6(judgeTotalCost),
+    total_cases: n,
+    adaptive_avg_latency_ms: adaptAvgLat,
+    fixed_small_avg_latency_ms: smallAvgLat,
+    fixed_large_avg_latency_ms: largeAvgLat,
+    adaptive_total_cost_usd: adaptCost,
+    fixed_small_total_cost_usd: smallCost,
+    fixed_large_total_cost_usd: largeCost,
+    adaptive_total_tokens: adaptTok,
+    fixed_small_total_tokens: smallTok,
+    fixed_large_total_tokens: largeTok,
+    adaptive_accuracy_pct: adaptAcc,
+    fixed_small_accuracy_pct: smallAcc,
+    fixed_large_accuracy_pct: largeAcc,
+    latency_reduction_vs_large_pct: latRed,
+    cost_reduction_vs_large_pct: costRed,
+    token_reduction_vs_large_pct: tokRed,
+    accuracy_gain_vs_small_pct: accGain,
+    escalation_rate_pct: escRate,
+    cases: results,
+  };
 }

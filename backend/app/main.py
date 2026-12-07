@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from .benchmark import BENCHMARK_DATASET, run_benchmark_suite
+from .benchmark import BENCHMARK_DATASET, run_benchmark_suite, run_single_benchmark_case
 from .config import GROQ_PRICING_SOURCE, settings
 from .executor import executor
 from .groq_client import GroqAPIError, groq_client
@@ -19,6 +19,7 @@ from .learned_router import learned_router
 from .optimizer import self_optimizer
 from .rag_store import rag_store
 from .schemas import (
+    BenchmarkCalibrationRequest,
     BenchmarkSummary,
     DocumentCreateRequest,
     FeedbackRequest,
@@ -322,6 +323,36 @@ async def get_benchmark_dataset() -> Dict:
 @app.post("/api/benchmark/run", response_model=BenchmarkSummary)
 async def trigger_benchmark(max_cases: int | None = None) -> BenchmarkSummary:
     return await run_benchmark_suite(max_cases=max_cases)
+
+
+@app.post("/api/benchmark/case/{case_index}")
+async def run_benchmark_single_case(case_index: int) -> Dict:
+    try:
+        res = await run_single_benchmark_case(case_index)
+    except IndexError as exc:
+        raise HTTPException(status_code=404, detail="Benchmark case index out of range") from exc
+    except GroqAPIError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {
+        "case_index": res["case_index"],
+        "total_cases": res["total_cases"],
+        "case": res["case"].model_dump(),
+        "observed_modes": res["observed_modes"],
+        "graders_used": res["graders_used"],
+        "judge_cost_usd": res["judge_cost_usd"],
+        "judge_model": res["judge_model"],
+    }
+
+
+@app.post("/api/benchmark/calibrate")
+async def calibrate_benchmark_baseline(payload: BenchmarkCalibrationRequest) -> Dict:
+    self_optimizer.record_benchmark_calibration(
+        avg_large_cost_usd=payload.avg_large_cost_usd,
+        avg_large_latency_ms=payload.avg_large_latency_ms,
+        avg_large_tokens=payload.avg_large_tokens,
+        execution_mode=payload.execution_mode,
+    )
+    return {"status": "calibrated"}
 
 
 @app.post("/api/benchmark/stream")

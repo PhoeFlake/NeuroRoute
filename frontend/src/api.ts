@@ -108,6 +108,25 @@ export const api = {
       judge_cost_usd: number;
       judge_model: string | null;
     }>(`/benchmark/case/${caseIndex}`, { method: 'POST' }),
+  runBenchmarkCaseMode: (caseIndex: number, mode: 'adaptive' | 'fixed_small' | 'fixed_large') =>
+    jsonFetch<{
+      case_index: number;
+      total_cases: number;
+      case_id: string;
+      category: string;
+      query: string;
+      mode: 'adaptive' | 'fixed_small' | 'fixed_large';
+      latency_ms: number;
+      cost_usd: number;
+      tokens: number;
+      score: number;
+      path: string[];
+      escalated: boolean;
+      execution_mode: ExecutionMode;
+      grader: string;
+      judge_cost_usd: number;
+      judge_model: string | null;
+    }>(`/benchmark/case/${caseIndex}/mode/${mode}`, { method: 'POST' }),
   calibrateBenchmark: (payload: {
     avg_large_cost_usd: number;
     avg_large_latency_ms: number;
@@ -228,6 +247,35 @@ function aggregateExecutionModes(modes: ExecutionMode[]): ExecutionMode {
   return 'simulation';
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function callModeWithRetry(
+  caseIndex: number,
+  mode: 'adaptive' | 'fixed_small' | 'fixed_large'
+) {
+  try {
+    return await api.runBenchmarkCaseMode(caseIndex, mode);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    const isTransient =
+      msg.includes('fetch') ||
+      msg.includes('network') ||
+      msg.includes('timeout') ||
+      msg.includes('504') ||
+      msg.includes('502') ||
+      msg.includes('503') ||
+      msg.includes('429') ||
+      msg.includes('rate');
+    if (!isTransient) {
+      throw err;
+    }
+    await sleepMs(1500);
+    return api.runBenchmarkCaseMode(caseIndex, mode);
+  }
+}
+
 export async function runChunkedBenchmark(
   onProgress: (completed: number, total: number, currentQuery: string) => void
 ): Promise<BenchmarkSummary> {
@@ -247,13 +295,48 @@ export async function runChunkedBenchmark(
   for (let i = 0; i < total; i += 1) {
     const query = casesMeta[i]?.query || '';
     onProgress(i, total, query);
-    const res = await api.runBenchmarkCase(i);
-    results.push(res.case);
-    observedModes.push(...(res.observed_modes || []));
-    for (const g of res.graders_used || []) gradersUsed.add(g);
-    judgeTotalCost += Number(res.judge_cost_usd || 0);
-    if (res.judge_model) judgeModel = res.judge_model;
+
+    const adapt = await callModeWithRetry(i, 'adaptive');
+    await sleepMs(250);
+    const small = await callModeWithRetry(i, 'fixed_small');
+    await sleepMs(250);
+    const large = await callModeWithRetry(i, 'fixed_large');
+
+    results.push({
+      case_id: adapt.case_id,
+      category: adapt.category,
+      query: adapt.query,
+      adaptive_latency_ms: adapt.latency_ms,
+      adaptive_cost_usd: adapt.cost_usd,
+      adaptive_tokens: adapt.tokens,
+      adaptive_score: adapt.score,
+      adaptive_path: adapt.path,
+      adaptive_escalated: adapt.escalated,
+      fixed_small_latency_ms: small.latency_ms,
+      fixed_small_cost_usd: small.cost_usd,
+      fixed_small_tokens: small.tokens,
+      fixed_small_score: small.score,
+      fixed_large_latency_ms: large.latency_ms,
+      fixed_large_cost_usd: large.cost_usd,
+      fixed_large_tokens: large.tokens,
+      fixed_large_score: large.score,
+    });
+    observedModes.push(adapt.execution_mode, small.execution_mode, large.execution_mode);
+    gradersUsed.add(adapt.grader);
+    gradersUsed.add(small.grader);
+    gradersUsed.add(large.grader);
+    judgeTotalCost +=
+      Number(adapt.judge_cost_usd || 0) +
+      Number(small.judge_cost_usd || 0) +
+      Number(large.judge_cost_usd || 0);
+    if (adapt.judge_model || small.judge_model || large.judge_model) {
+      judgeModel = adapt.judge_model || small.judge_model || large.judge_model;
+    }
+
     onProgress(i + 1, total, query);
+    if (i < total - 1) {
+      await sleepMs(250);
+    }
   }
 
   const n = results.length;

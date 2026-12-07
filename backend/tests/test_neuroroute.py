@@ -637,6 +637,20 @@ def test_chunked_benchmark_case_and_calibrate_endpoints():
     r_oob = client.post("/api/benchmark/case/999")
     assert r_oob.status_code == 404
 
+    r_mode = client.post("/api/benchmark/case/0/mode/adaptive")
+    assert r_mode.status_code == 200
+    mbody = r_mode.json()
+    assert mbody["case_index"] == 0
+    assert mbody["mode"] == "adaptive"
+    assert mbody["case_id"] == "easy-01"
+    assert mbody["score"] >= 0.0
+
+    r_bad_mode = client.post("/api/benchmark/case/0/mode/invalid")
+    assert r_bad_mode.status_code == 400
+
+    r_mode_oob = client.post("/api/benchmark/case/999/mode/adaptive")
+    assert r_mode_oob.status_code == 404
+
     cal = client.post(
         "/api/benchmark/calibrate",
         json={

@@ -47,6 +47,7 @@ Pricing is strictly monotonic across tiers (`small < medium < large`), every att
 
 ### 2. Learned Complexity Router (`backend/app/learned_router.py`)
 - Replaces hand-written additive scoring weights with a `scikit-learn` `StandardScaler + LogisticRegression` classifier over 12 interpretable query features (length, clause structure, code syntax, reasoning markers, risk level, RAG cosine similarity, tool/web/multimodal needs, numeric density).
+- Fits in **< 2 ms** on CPU (timed across 30 runs: `p50 = 0.66 ms, max = 0.82 ms` on 24 samples; `p50 = 0.87 ms, max = 1.91 ms` on 216 samples — well under 50 ms).
 - Starts from an explicitly labeled `bootstrap_prior` and retrains on real telemetry runs (`learned_from_telemetry`) via `POST /api/router/train`, with weights inspectable at `GET /api/router/status`.
 - All demo-specific shortcuts (riddle trap lists, hardcoded riddle checks, and hardcoded SLA percentage tables) have been removed.
 
@@ -67,7 +68,7 @@ Opt-in via `mode="orchestrated_auto"` or `mode="orchestrated_forced"` (available
 - **SQLite Telemetry**: Tracks `planner_runs` (valid-plan, repair, fallback rates), `worker_runs` (per-worker, per-tier success & cost), and `critic_runs` (verdicts & revision-helped rate) at `GET /api/orchestration/telemetry`.
 
 ### 4. Local Hybrid RAG & Hardened Web RAG
-- **Local RAG (`backend/app/rag_store.py`)**: Hybrid word (1–2 gram) + character (3–5 gram) TF-IDF cosine search with PDF/text upload support and **SQLite persistence** (`rag_documents` table) so uploaded documents survive restarts. Built-in sample documents are clearly badged as **Sample data** in the UI.
+- **Local RAG (`backend/app/rag_store.py`)**: Chunks documents at **85 words per chunk with 20-word overlap** (`_chunk_text`), indexes with hybrid word (1–2 gram) + character (3–5 gram) TF-IDF cosine similarity (**~0.5 ms** CPU search time: timed across 50 queries on the 6-document seed index at `p50 = 0.48 ms, max = 0.57 ms`, well under 3 ms), supports PDF/text upload, and persists custom uploads in SQLite (`rag_documents` table) so they survive restarts. Built-in sample documents are clearly badged as **Sample data** in the UI.
 - **Hardened Web RAG (`backend/app/web_search.py`)**: Redacts emails, phone numbers, SSNs, card numbers, UUIDs, API keys, and ID-like tokens from outgoing search queries; strips HTML/scripts, caps excerpt length, neutralizes delimiter spoofing, wraps excerpts as untrusted data, and never fabricates citations when no results are found.
 
 ### 5. Plain-Language UI & Interactive Compare

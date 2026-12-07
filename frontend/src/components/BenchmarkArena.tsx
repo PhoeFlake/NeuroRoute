@@ -50,8 +50,14 @@ export const BenchmarkArena: React.FC<Props> = ({ onModeObserved }) => {
       }
       if (raw.toLowerCase().includes('rate') || raw.includes('429')) {
         setError('Groq rate limit was reached during the test. Wait a minute and try again.');
-      } else if (raw.toLowerCase().includes('fetch') || raw.toLowerCase().includes('network')) {
-        setError('Could not connect to the NeuroRoute server. Check that it is running and try again.');
+      } else if (
+        progress.completed > 0 ||
+        raw.toLowerCase().includes('fetch') ||
+        raw.toLowerCase().includes('network')
+      ) {
+        setError(
+          "A comparison request timed out or lost connection (often due to Vercel's serverless timeout or Groq rate limits). Wait a moment and try again."
+        );
       } else {
         setError(raw || 'The comparison stopped before finishing. Please try again.');
       }

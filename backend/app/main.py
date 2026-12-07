@@ -11,7 +11,12 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from .benchmark import BENCHMARK_DATASET, run_benchmark_suite, run_single_benchmark_case
+from .benchmark import (
+    BENCHMARK_DATASET,
+    run_benchmark_case_mode,
+    run_benchmark_suite,
+    run_single_benchmark_case,
+)
 from .config import GROQ_PRICING_SOURCE, settings
 from .executor import executor
 from .groq_client import GroqAPIError, groq_client
@@ -342,6 +347,21 @@ async def run_benchmark_single_case(case_index: int) -> Dict:
         "judge_cost_usd": res["judge_cost_usd"],
         "judge_model": res["judge_model"],
     }
+
+
+@app.post("/api/benchmark/case/{case_index}/mode/{mode}")
+async def run_benchmark_single_mode(case_index: int, mode: str) -> Dict:
+    if mode not in ("adaptive", "fixed_small", "fixed_large"):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported benchmark mode. Choose adaptive, fixed_small, or fixed_large.",
+        )
+    try:
+        return await run_benchmark_case_mode(case_index, mode)  # type: ignore[arg-type]
+    except IndexError as exc:
+        raise HTTPException(status_code=404, detail="Benchmark case index out of range") from exc
+    except GroqAPIError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 @app.post("/api/benchmark/calibrate")

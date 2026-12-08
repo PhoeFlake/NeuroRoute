@@ -4,6 +4,7 @@ An adaptive AI inference gateway and multi-step orchestration engine that routes
 
 - **Live Frontend:** https://neuro-route-ten.vercel.app/
 - **Live Backend API & Swagger Docs:** https://neuro-route-gcp8.vercel.app/docs
+- **Youtube Demo:** https://youtu.be/6L0Um349g44
 
 ---
 
